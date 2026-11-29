@@ -82,7 +82,7 @@ services:
     # No env_file: migrate needs the database path and nothing else, least
     # of all the gateway key.
     environment:
-      TZ: ${TZ:-Europe/Berlin}
+      TZ: ${TIMEZONE}
       BACKEND_DB_PATH: /data/almanach.db
       TMPDIR: /tmp
       BACKEND_LOG_LEVEL: INFO
@@ -116,8 +116,8 @@ services:
     # for a host run would bind inside the container's own namespace, the
     # router dead and the healthcheck (same env) still green.
     environment:
-      # The host's zone, from .env (TZ there), else Europe/Berlin.
-      TZ: ${TZ:-Europe/Berlin}
+      # The host's zone, from TIMEZONE in .env (the container's TZ).
+      TZ: ${TIMEZONE}
       BACKEND_DB_PATH: /data/almanach.db
       BACKEND_TEAM_KEYS_PATH: /conf/team-keys.json
       BACKEND_REPOS_DIR: /app/repos
