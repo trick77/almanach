@@ -101,12 +101,6 @@ services:
     # refresh (5 s; cmd/almanach/main.go). Docker's default 10 s would
     # SIGKILL that call and pay for nothing.
     stop_grace_period: 11m
-    # Almanach is PID 1 in here and reaps only the git it runs itself. git
-    # fetch forks a detached helper (gc --auto) that is orphaned to PID 1
-    # and exits later: without an init every fetch leaves a zombie behind.
-    # tini reaps them; docker-init is bind-mounted from the host, so the
-    # read-only, cap-dropped setup is untouched.
-    init: true
     env_file:
       - path: .env
         required: false

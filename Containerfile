@@ -39,7 +39,7 @@ RUN CGO_ENABLED=0 go build -trimpath \
 FROM debian:13-slim
 RUN apt-get update \
  && apt-get upgrade -y \
- && apt-get install -y --no-install-recommends ca-certificates git \
+ && apt-get install -y --no-install-recommends ca-certificates git tini \
  && rm -rf /var/lib/apt/lists/* \
  && groupadd --gid 65532 almanach \
  && useradd --uid 65532 --gid 65532 --no-create-home --home-dir /tmp --shell /usr/sbin/nologin almanach \
@@ -51,5 +51,10 @@ EXPOSE 8080
 # The binary probes its own /healthz (BACKEND_ADDR as serve binds).
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["/almanach", "-healthcheck"]
-ENTRYPOINT ["/almanach"]
+# tini as PID 1: almanach reaps only the git it runs itself. git fetch forks
+# a detached helper (gc --auto) orphaned to PID 1; without an init every such
+# fetch leaves a zombie until the pids limit is full and every fork fails
+# ("cannot fork() ... Resource temporarily unavailable"). An OpenShift or
+# Kubernetes pod has no init: true, so the init lives in the image.
+ENTRYPOINT ["/usr/bin/tini", "--", "/almanach"]
 CMD ["serve"]
