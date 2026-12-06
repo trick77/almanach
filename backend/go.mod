@@ -3,7 +3,7 @@ module github.com/trick77/almanach
 go 1.27.3
 
 require (
-	github.com/ncruces/go-sqlite3 v0.38.0
+	github.com/ncruces/go-sqlite3 v0.38.1
 	github.com/trick77/ship/kit v0.22.0
 	github.com/trick77/ship/kit/auth v0.4.4
 	github.com/trick77/toolkit v0.15.0
