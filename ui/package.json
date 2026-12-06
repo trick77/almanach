@@ -11,7 +11,7 @@
     "test": "vitest run"
   },
   "dependencies": {
-    "@trick77/diagram": "0.1.9",
+    "@trick77/diagram": "0.1.10",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"
   },
@@ -20,7 +20,7 @@
     "@tailwindcss/vite": "^4.3.5",
     "@testing-library/jest-dom": "8.0.0",
     "@testing-library/react": "^16.3.2",
-    "@types/react": "^19.2.18",
+    "@types/react": "^19.3.3",
     "@types/react-dom": "^19.2.4",
     "@vitejs/plugin-react": "^6.3.0",
     "@vitest/coverage-v8": "^5.1.1",
