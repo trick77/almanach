@@ -6,7 +6,7 @@ Public repo: no company/team names, hosts, project keys (docs, tests too).
 
 - Gate = `make check`. GitHub never first to find failure.
 - Commit subjects + PR titles: Go style `area: what`, ship-gated.
-- Fresh clone: `ship hooks` before the first push (check, conform and init install it too); without the pre-push hook a push skips the gate.
+- Fresh clone: `make hooks` before the first push (no Makefile: `go run github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook a push skips the gate.
 - ship, kit never hand-pinned (`ship init`, kit `@latest`, Dependabot). No web framework, ORM, logging lib
   beyond kit's.
 
