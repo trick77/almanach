@@ -199,11 +199,9 @@ describe("DepsPage", () => {
       sources: { enabled: true, sources: [], default_host: "", max_calls: 16 },
     });
     render(<DepsPage />);
-    const node = await screen.findByRole(
-      "link",
-      { name: "Repository loom öffnen" },
-      { timeout: 5000 },
-    );
+    const node = await screen.findByRole("link", {
+      name: "Repository loom öffnen",
+    });
     expect(node.getAttribute("href")).toBe(
       "/projects/tools/repos/loom#description/dependencies",
     );

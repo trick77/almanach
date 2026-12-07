@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/trick77/ship/kit/waittest"
 )
 
 // fakeIssuer serves a discovery document while up is true and 503 before.
@@ -56,10 +58,23 @@ func (b *syncBuffer) String() string {
 	return b.buf.String()
 }
 
+// logOnFailure shows the end of logs when the test failed: a provider that
+// kept retrying wrote thousands of lines.
+func logOnFailure(t *testing.T, name string, logs *syncBuffer) {
+	t.Helper()
+	t.Cleanup(func() {
+		if t.Failed() {
+			l := logs.String()
+			t.Logf("%s: log:\n%s", name, l[max(0, len(l)-4096):])
+		}
+	})
+}
+
 func TestProviderDiscoversLater(t *testing.T) {
 	var up atomic.Bool
 	iss := fakeIssuer(t, &up)
 	logs := newSyncBuffer()
+	logOnFailure(t, "provider", logs)
 	p := NewProvider(Config{Issuer: iss.URL, ClientID: "almanach", ClientSecret: "s", RedirectURL: redirect},
 		slog.New(slog.NewTextHandler(logs, nil)))
 	p.First, p.Max = time.Millisecond, 4*time.Millisecond
@@ -80,16 +95,9 @@ func TestProviderDiscoversLater(t *testing.T) {
 	go func() { p.Run(t.Context()); close(done) }()
 	// The first attempt at once, a few failed rounds, logged, then the
 	// provider comes up.
-	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(logs.String(), "attempt=3") && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
+	waittest.For(t, "the third attempt logged", func() bool { return strings.Contains(logs.String(), "attempt=3") })
 	up.Store(true)
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Run did not stop after discovery succeeded")
-	}
+	waittest.Done(t, "Run stopping after discovery succeeded", done)
 	if p.flow.Load() == nil || !strings.Contains(logs.String(), "OIDC: OK") || !strings.Contains(logs.String(), "provider discovery failed") {
 		t.Fatalf("log:\n%s", logs.String())
 	}
@@ -130,15 +138,12 @@ func TestProviderMisconfiguredIsAFault(t *testing.T) {
 			serve(w)
 		}))
 		logs := newSyncBuffer()
+		logOnFailure(t, name, logs)
 		p := NewProvider(Config{Issuer: srv.URL}, slog.New(slog.NewTextHandler(logs, nil)))
 		p.First = time.Millisecond
 		done := make(chan struct{})
 		go func() { p.Run(t.Context()); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(5 * time.Second):
-			t.Fatalf("%s: Run kept retrying", name)
-		}
+		waittest.Done(t, name+": Run giving up without a retry", done)
 		srv.Close()
 		if hits.Load() != 1 {
 			t.Errorf("%s: %d attempts, want 1", name, hits.Load())

@@ -558,7 +558,7 @@ describe("SourcePage baseline", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     // The page polls while it is under way; the refusal opens the text.
     current = withBrief(refused);
-    const dialog = await screen.findByRole("dialog", {}, { timeout: 5000 });
+    const dialog = await screen.findByRole("dialog");
     expect(
       await within(dialog).findByText(/Der CLI-Client\./),
     ).toBeInTheDocument();
@@ -625,7 +625,7 @@ describe("SourcePage baseline", () => {
       ],
     };
     expect(
-      await screen.findByText(S.brief.state.requested, {}, { timeout: 5000 }),
+      await screen.findByText(S.brief.state.requested),
     ).toBeInTheDocument();
     // A's text cannot be read: its dialog says so.
     fireEvent.click(screen.getAllByText(S.brief.show).at(-1)!);
@@ -634,9 +634,7 @@ describe("SourcePage baseline", () => {
       await within(dialog).findByText(S.brief.failedLoad),
     ).toBeInTheDocument();
     current = { ...detail, repos: [a, { ...b, brief: refused }] };
-    expect(
-      await screen.findByText(/Die API\./, {}, { timeout: 5000 }),
-    ).toBeInTheDocument();
+    expect(await screen.findByText(/Die API\./)).toBeInTheDocument();
     expect(screen.queryByText(S.brief.failedLoad)).not.toBeInTheDocument();
   });
 

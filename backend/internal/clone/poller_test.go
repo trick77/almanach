@@ -17,6 +17,7 @@ import (
 	"github.com/trick77/almanach/internal/gitrepo"
 	"github.com/trick77/almanach/internal/secret"
 	"github.com/trick77/almanach/internal/store"
+	"github.com/trick77/ship/kit/waittest"
 )
 
 type fakeStore struct {
@@ -544,16 +545,18 @@ func TestStartNudgeStop(t *testing.T) {
 	src := store.ProjectSource{Kind: store.SourceStatic, TokenAuth: store.TokenBasic}
 	s.jobs = []store.SyncJob{job("tools", "cli", "https://x/cli.git", "main", "", src)}
 	g.heads[dirOf("tools", "cli")+"@main"] = "abc"
-	p := New(Deps{Store: s, Git: g, Lister: l, Key: k, FirstDelay: time.Hour, Log: slog.New(slog.NewTextHandler(io.Discard, nil))})
+	var logs bytes.Buffer
+	p := New(Deps{Store: s, Git: g, Lister: l, Key: k, FirstDelay: time.Hour, Log: slog.New(slog.NewTextHandler(&logs, nil))})
+	// Runs after the Stop below: the loop no longer writes logs.
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("cli: state %q, log:\n%s", s.state("cli"), logs.String())
+		}
+	})
 	p.Start(context.Background())
+	t.Cleanup(p.Stop)
 	p.Nudge()
-	deadline := time.Now().Add(2 * time.Second)
-	for s.state("cli") != store.RepoReady && time.Now().Before(deadline) {
-		time.Sleep(10 * time.Millisecond)
-	}
+	waittest.For(t, "the nudge's cycle leaving cli ready", func() bool { return s.state("cli") == store.RepoReady })
 	p.Stop()
-	if s.state("cli") != store.RepoReady {
-		t.Fatalf("nudge did not run a cycle: %s", s.states["cli"])
-	}
 	p.Stop() // idempotent
 }

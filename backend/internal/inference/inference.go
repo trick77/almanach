@@ -214,7 +214,7 @@ func aliasWarnings(ws []llmwire.Warning) string {
 }
 
 // startupTimeout bounds the model listing at startup.
-const startupTimeout = 10 * time.Second
+var startupTimeout = 10 * time.Second
 
 // Model is the profile id.
 func (c *Client) Model() string { return c.model }

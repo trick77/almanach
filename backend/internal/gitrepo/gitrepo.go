@@ -40,7 +40,7 @@ var ErrBadSegment = errors.New("not a single path segment")
 // open: git's helpers (git-remote-https, index-pack) inherit them and
 // outlive the parent the context killed, and without a bound a shutdown
 // would wait on them forever.
-const waitDelay = 10 * time.Second
+var waitDelay = 10 * time.Second
 
 // Access is what one command needs to reach a remote. Token "" is an
 // anonymous remote. Auth is "bearer" (Authorization: Bearer) or "basic"
