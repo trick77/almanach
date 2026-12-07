@@ -1,7 +1,13 @@
 // The project page's compact map: its drawing made only when the full view
 // or the file asks for it, in the package's bands.
 import { describe, it, expect, vi, afterEach, beforeEach } from "vitest";
-import { render, fireEvent, screen, within } from "@testing-library/react";
+import {
+  render,
+  fireEvent,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import type { FlowIR, Rendered } from "@trick77/diagram";
 import { CompactMap } from "./CompactMap";
 import * as diagram from "./Diagram";
@@ -110,7 +116,7 @@ describe("CompactMap", () => {
     render(compact(map));
     expect(screen.queryByRole("img")).toBeNull();
     fireEvent.click(saveButton());
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(names).toEqual(["almanach-flowchart-diagram.svg"]),
     );
   });
@@ -148,7 +154,7 @@ describe("CompactMap", () => {
     rerender(compact(grown));
     // Still open, the old drawing until the new one is done.
     expect(screen.getByRole("dialog")).toBe(dialog);
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(screen.getByRole("dialog").textContent).toContain("shop-web"),
     );
     expect(

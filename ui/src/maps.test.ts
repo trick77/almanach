@@ -294,8 +294,8 @@ const ordered = (ir: FlowIR) =>
 
 // The bands ask the engine for several placements of a map and keep the
 // best: about a second for the full cap here, past five on a shared CI
-// runner beside the other test files.
-describe("layoutMap", { timeout: 30_000 }, () => {
+// runner beside the other test files; the global testTimeout leaves room.
+describe("layoutMap", () => {
   for (const [name, ir] of Object.entries(fixtures)) {
     it(`${name}: bands in the maps' order, every box, within the rules`, async () => {
       const l = (await layoutMap(ir)) as SwimlaneLayout;

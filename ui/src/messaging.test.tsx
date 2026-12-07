@@ -205,11 +205,7 @@ describe("RepoPage messages", () => {
     render(<RepoPage projectKey="shop" slug="orders" />);
     fireEvent.click(await screen.findByRole("tab", { name: /Nachschlagen/ }));
     const node = (slug: string) =>
-      screen.findByRole(
-        "link",
-        { name: `Repository ${slug} öffnen` },
-        { timeout: 5000 },
-      );
+      screen.findByRole("link", { name: `Repository ${slug} öffnen` });
     expect((await node("ops/audit")).getAttribute("href")).toBe(
       "/projects/ops/repos/audit#description/messages",
     );
@@ -294,11 +290,7 @@ describe("ProjectMessages", () => {
     ];
     render(<ProjectMessages project="shop" flows={flows} />);
     const node = (slug: string) =>
-      screen.findByRole(
-        "link",
-        { name: `Repository ${slug} öffnen` },
-        { timeout: 5000 },
-      );
+      screen.findByRole("link", { name: `Repository ${slug} öffnen` });
     expect((await node("orders")).getAttribute("href")).toBe(
       "/projects/shop/repos/orders#description/messages",
     );

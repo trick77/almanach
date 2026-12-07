@@ -22,6 +22,7 @@ import (
 	"github.com/trick77/almanach/internal/inference"
 	"github.com/trick77/almanach/internal/prompts"
 	"github.com/trick77/almanach/internal/store"
+	"github.com/trick77/ship/kit/waittest"
 	"github.com/trick77/toolkit/llmwire"
 )
 
@@ -1839,14 +1840,14 @@ func TestStopWaitsForTheFoldThenCancels(t *testing.T) {
 	w.Start(context.Background())
 	<-m.started
 	done := make(chan struct{})
-	go func() { w.Stop(5 * time.Second); close(done) }()
+	go func() { w.Stop(waittest.HangGuard); close(done) }()
 	select {
 	case <-done:
 		t.Fatal("Stop returned while the fold was still running")
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(m.block)
-	<-done
+	waittest.Done(t, "Stop returning after the fold", done)
 	if len(st.marked) != 1 {
 		t.Errorf("marked = %v, want the fold in flight finished", st.marked)
 	}
@@ -1969,11 +1970,7 @@ func TestWakeNeverBlocks(t *testing.T) {
 		w.Wake()
 		w.Wake()
 	}()
-	select {
-	case <-done:
-	case <-time.After(time.Second):
-		t.Fatal("Wake blocked")
-	}
+	waittest.Done(t, "three Wakes returning", done)
 	if len(w.wake) != 1 {
 		t.Errorf("pending wakes = %d, want one", len(w.wake))
 	}

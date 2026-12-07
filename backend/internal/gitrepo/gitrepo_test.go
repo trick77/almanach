@@ -1,6 +1,7 @@
 package gitrepo
 
 import (
+	"bufio"
 	"context"
 	"encoding/base64"
 	"errors"
@@ -13,6 +14,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"github.com/trick77/ship/kit/waittest"
 )
 
 // bareRemote is a bare repository on branch main with one commit, the
@@ -256,6 +259,12 @@ func TestCommand_EnvironmentAllowlisted(t *testing.T) {
 // saying so and naming the setting: a clone's own, every other command's;
 // git's stall guard rides on every command.
 func TestRemote_TimesOut(t *testing.T) {
+	// Both fallbacks past the bound below, so a group SIGTERM did not end
+	// breaks it. killGrace only just: its SIGKILL stays pending that long
+	// against a group already gone.
+	oldDelay, oldGrace := waitDelay, killGrace
+	waitDelay, killGrace = time.Minute, waittest.HangGuard+time.Second
+	t.Cleanup(func() { waitDelay, killGrace = oldDelay, oldGrace })
 	c := client(t).WithTimeouts(500*time.Millisecond, time.Hour)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -282,8 +291,8 @@ func TestRemote_TimesOut(t *testing.T) {
 	}
 	// The whole process group is terminated at the deadline: git-remote-http
 	// goes with git, and the pipes close well inside waitDelay.
-	if took := time.Since(start); took > 5*time.Second {
-		t.Errorf("took %s, want the timeout and little more", took)
+	if took := time.Since(start); took > waittest.HangGuard {
+		t.Fatalf("took %s, want the timeout and little more", took)
 	}
 	// A clone is under its own bound, the fetch's left out.
 	dir, err := c.Dir("tools", "svc")
@@ -325,23 +334,34 @@ func TestTerminateGroup_KillsWhatIgnoresTerm(t *testing.T) {
 	old := killGrace
 	killGrace = 100 * time.Millisecond
 	t.Cleanup(func() { killGrace = old })
-	cmd := exec.Command("sh", "-c", "trap '' TERM; sleep 30")
+	// The sleep outlasts the hang guard: it must not end by itself. The
+	// trailing command keeps sh from replacing itself with the sleep.
+	cmd := exec.Command("sh", "-c", "trap '' TERM; echo trapped; sleep 300; :")
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err := cmd.Start(); err != nil {
 		t.Skip(err)
 	}
-	done := make(chan error, 1)
-	go func() { done <- cmd.Wait() }()
-	time.Sleep(100 * time.Millisecond) // let sh set the trap
+	t.Cleanup(func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
+	trapped, done := make(chan error, 1), make(chan error, 1)
+	go func() {
+		_, err := bufio.NewReader(out).ReadString('\n')
+		trapped <- err
+		done <- cmd.Wait()
+	}()
+	if err := waittest.Recv(t, "sh setting the trap", trapped); err != nil {
+		t.Fatal(err)
+	}
 	if err := terminateGroup(cmd.Process.Pid); err != nil {
 		t.Fatal(err)
 	}
-	select {
-	case <-done:
-	case <-time.After(5 * time.Second):
-		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-		t.Fatal("a group ignoring SIGTERM outlived killGrace")
-	}
+	waittest.Done(t, "SIGKILL of a leader ignoring SIGTERM", done)
+	waittest.For(t, "the leader's child gone too", func() bool {
+		return errors.Is(syscall.Kill(-cmd.Process.Pid, 0), syscall.ESRCH)
+	})
 }
 
 func TestAccess_HeadersOnly(t *testing.T) {

@@ -403,10 +403,19 @@ func TestMergeTimeout(t *testing.T) {
 	}
 }
 
+// patientStartup keeps the listing's bound from cutting a slow machine's.
+func patientStartup(t *testing.T) {
+	t.Helper()
+	old := startupTimeout
+	startupTimeout = 30 * time.Second
+	t.Cleanup(func() { startupTimeout = old })
+}
+
 // Startup: the profile must do strict JSON and the gateway must list its
 // alias. No answer from the gateway is a warning (folds retry); a refused
 // key or an alias it does not list is a fault.
 func TestStartup(t *testing.T) {
+	patientStartup(t)
 	srv := llmwiretest.NewServer(t)
 	if warning, err := testClient(srv.Client()).Startup(context.Background()); err != nil || warning != "" {
 		t.Fatalf("Startup against the listing server: warning %q err %v", warning, err)
@@ -420,7 +429,7 @@ func TestStartup(t *testing.T) {
 			_, _ = io.WriteString(w, body)
 		}))
 		t.Cleanup(s.Close)
-		return llmwire.New(llmwire.Config{BaseURL: s.URL, APIKey: "k", Registry: llmwiretest.Registry(), CallTimeout: time.Second, Logger: quiet})
+		return llmwire.New(llmwire.Config{BaseURL: s.URL, APIKey: "k", Registry: llmwiretest.Registry(), CallTimeout: 30 * time.Second, Logger: quiet})
 	}
 
 	if _, err := testClient(answer(401, `{"error":{"message":"bad key"}}`)).Startup(context.Background()); err == nil || !strings.Contains(err.Error(), "listing failed") || !strings.Contains(err.Error(), "401") {
@@ -461,6 +470,7 @@ func TestStartup(t *testing.T) {
 // The alias's context is the listing's max_input_tokens; none listed, or
 // one llmwire cannot read, is unknown.
 func TestStartupContextTokens(t *testing.T) {
+	patientStartup(t)
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	listing := func(row string) *Client {
 		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -468,7 +478,7 @@ func TestStartupContextTokens(t *testing.T) {
 			_, _ = io.WriteString(w, `{"data":[{"id":"other","max_input_tokens":1000000},`+row+`]}`)
 		}))
 		t.Cleanup(s.Close)
-		c := testClient(llmwire.New(llmwire.Config{BaseURL: s.URL, APIKey: "k", Registry: llmwiretest.Registry(), CallTimeout: time.Second, Logger: quiet}))
+		c := testClient(llmwire.New(llmwire.Config{BaseURL: s.URL, APIKey: "k", Registry: llmwiretest.Registry(), CallTimeout: 30 * time.Second, Logger: quiet}))
 		if _, err := c.Startup(context.Background()); err != nil {
 			t.Fatalf("Startup: %v", err)
 		}
@@ -492,6 +502,7 @@ func TestStartupContextTokens(t *testing.T) {
 // parts are sized for what a call may answer. One above the profile, none,
 // or one llmwire cannot read (said in a warning) leaves the profile's.
 func TestStartupOutputTokens(t *testing.T) {
+	patientStartup(t)
 	quiet := slog.New(slog.NewTextHandler(io.Discard, nil))
 	prof, err := llmwiretest.Registry().Lookup(llmwiretest.ChatModel)
 	if err != nil {
@@ -505,7 +516,7 @@ func TestStartupOutputTokens(t *testing.T) {
 			_, _ = io.WriteString(w, `{"data":[{"id":"other","max_output_tokens":"1000"},`+row+`]}`)
 		}))
 		t.Cleanup(s.Close)
-		c := testClient(llmwire.New(llmwire.Config{BaseURL: s.URL, APIKey: "k", Registry: llmwiretest.Registry(), CallTimeout: time.Second, Logger: quiet}))
+		c := testClient(llmwire.New(llmwire.Config{BaseURL: s.URL, APIKey: "k", Registry: llmwiretest.Registry(), CallTimeout: 30 * time.Second, Logger: quiet}))
 		warning, err := c.Startup(context.Background())
 		if err != nil {
 			t.Fatalf("Startup: %v", err)
