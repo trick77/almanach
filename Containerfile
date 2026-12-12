@@ -35,9 +35,13 @@ RUN CGO_ENABLED=0 go build -trimpath \
 # write to it on first start; a PVC needs fsGroup 65532 or an init chown for
 # the same reason. 65532, never 1000: 1000 is a Debian host's first user,
 # so a chown for the container would hand files to a real account. The
-# upgrade takes Debian fixes the base tag has not caught up with.
+# upgrade takes Debian fixes the base tag has not caught up with. VERSION in
+# the RUN keys the layer per release, or the build cache would keep the first
+# release's packages.
 FROM debian:13-slim
-RUN apt-get update \
+ARG VERSION=dev
+RUN echo "packages: ${VERSION}" \
+ && apt-get update \
  && apt-get upgrade -y \
  && apt-get install -y --no-install-recommends ca-certificates git tini \
  && rm -rf /var/lib/apt/lists/* \
