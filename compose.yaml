@@ -163,7 +163,6 @@ services:
       traefik.http.routers.almanach.entrypoints: websecure
       traefik.http.routers.almanach.tls: "true"
       traefik.http.services.almanach.loadbalancer.server.port: "8080"
-      com.centurylinklabs.watchtower.enable: "false"
       ship.deploy: "true"
 
 networks:
