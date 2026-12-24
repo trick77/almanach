@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/trick77/almanach/internal/redact"
+	"github.com/trick77/ship/kit/logging"
 )
 
 // cutKeep is how many files of a kind the folder keeps, the newest.
@@ -67,7 +68,7 @@ func (c *Client) keepCut(kind, callID string, why error, budget cutBudget, parts
 	}
 	path := filepath.Join(c.cutDir, kind+"-"+name+".json")
 	if err := writeCut(c.cutDir, path, f); err != nil {
-		c.log.Warn("cut answer not kept", "call_id", callID, "path", path, "err", err.Error())
+		c.log.Warn("cut answer not kept", "call_id", callID, "file", path, logging.Err(err))
 		return ""
 	}
 	pruneCuts(c.cutDir, kind+"-", cutKeep)

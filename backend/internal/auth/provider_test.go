@@ -98,7 +98,7 @@ func TestProviderDiscoversLater(t *testing.T) {
 	waittest.For(t, "the third attempt logged", func() bool { return strings.Contains(logs.String(), "attempt=3") })
 	up.Store(true)
 	waittest.Done(t, "Run stopping after discovery succeeded", done)
-	if p.flow.Load() == nil || !strings.Contains(logs.String(), "OIDC: OK") || !strings.Contains(logs.String(), "provider discovery failed") {
+	if p.flow.Load() == nil || !strings.Contains(logs.String(), "OIDC provider ready") || !strings.Contains(logs.String(), "provider discovery failed") {
 		t.Fatalf("log:\n%s", logs.String())
 	}
 	rec = httptest.NewRecorder()

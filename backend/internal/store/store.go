@@ -17,6 +17,7 @@ import (
 
 	// Registers the "sqlite3" database/sql driver: SQLite as WASM, no cgo.
 	_ "github.com/ncruces/go-sqlite3/driver"
+	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/migrate"
 	"github.com/trick77/ship/kit/sqlitex"
 )
@@ -76,7 +77,7 @@ func open(ctx context.Context, path string, log *slog.Logger, extra ...string) (
 		_ = db.Close()
 		return nil, fmt.Errorf("open %s: %w", path, err)
 	}
-	log.Info("SQLite database opened (" + version + ")")
+	log.Info("SQLite database opened", "sqlite_version", version)
 	return &Store{db: db, path: path, log: log}, nil
 }
 
@@ -139,7 +140,7 @@ func (s *Store) Optimize(ctx context.Context) bool {
 		}
 	}
 	if last != nil {
-		s.log.Warn("SQLite optimize failed", "connections", failed, "of", n, "err", last.Error())
+		s.log.Warn("SQLite optimize failed", "failed", failed, "connections", n, logging.Err(last))
 		return false
 	}
 	return true
@@ -206,7 +207,7 @@ func (s *Store) backupInto(ctx context.Context, tmp, dest string) (int64, error)
 		return 0, err
 	}
 	if err := syncFile(filepath.Dir(dest)); err != nil {
-		s.log.Warn("backup written, the folder's sync failed", "file", dest, "err", err.Error())
+		s.log.Warn("backup written, the folder's sync failed", "file", dest, logging.Err(err))
 	}
 	return info.Size(), nil
 }

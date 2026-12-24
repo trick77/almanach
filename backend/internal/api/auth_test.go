@@ -230,7 +230,7 @@ func TestCallbackFailureHalts(t *testing.T) {
 				t.Errorf("%s: a session was issued", name)
 			}
 		}
-		if !strings.Contains(buf.String(), "oidc callback failed") {
+		if !strings.Contains(buf.String(), "OIDC callback failed") {
 			t.Errorf("%s: failure not logged:\n%s", name, buf.String())
 		}
 	}

@@ -148,7 +148,7 @@ func systemInterfacesShown(in store.Interfaces, key string) string {
 func (w *Worker) systemInterfaces(ctx context.Context, key string) (string, error) {
 	in, err := w.base.Store.Interfaces(ctx)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: interfaces read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "interfaces read failed, drain paused", logging.Err(err))
 		return "", errStop
 	}
 	return systemInterfacesShown(in, key), nil

@@ -690,7 +690,7 @@ func TestFoldEditsAndAdded(t *testing.T) {
 	if len(st.revisions) != 1 || len(st.revisions[0].Statements) != 1 || st.revisions[0].Statements[0].Text != "Nimmt Dateien an, bis 10 MB." {
 		t.Errorf("bad edits: revisions %+v, want the first edit of s1 alone", st.revisions)
 	}
-	if !strings.Contains(logs.String(), "edit left out: s9 (unknown id), s1 (id used twice)") {
+	if !strings.Contains(logs.String(), `msg="edit left out" step=repository items="s9 (unknown id), s1 (id used twice)`) {
 		t.Errorf("bad edits not logged:\n%s", logs.String())
 	}
 
@@ -785,7 +785,7 @@ func TestFoldDropsJudgedByTheTree(t *testing.T) {
 	if len(st.revisions) != 1 || !slices.Equal(ids(st.revisions[0]), []string{"s2", "s4"}) {
 		t.Fatalf("with the tree: revisions = %+v, want s2 and s4 kept", st.revisions)
 	}
-	if !strings.Contains(logs.String(), "drop left out: s2 (rests on code, its files still exist)") ||
+	if !strings.Contains(logs.String(), `msg="drop left out" step=repository items="s2 (rests on code, its files still exist)`) ||
 		!strings.Contains(logs.String(), `taught_by_pull_requests=[s1]`) {
 		t.Errorf("drops not logged:\n%s", logs.String())
 	}
@@ -1121,7 +1121,7 @@ func TestFoldTakesEveryStatementWhole(t *testing.T) {
 	if !slices.Equal(got[2].Files, []string{"ok.go"}) {
 		t.Errorf("Pfade files = %v, want ok.go alone", got[2].Files)
 	}
-	if !strings.Contains(logs.String(), `path over 200 characters or with whitespace taken off, statement kept: \"Pfade\"`) {
+	if !strings.Contains(logs.String(), `msg="path too long or with whitespace taken off, statement kept" step=repository max_chars=200 items="\"Pfade\"`) {
 		t.Errorf("bad paths not logged:\n%s", logs.String())
 	}
 }

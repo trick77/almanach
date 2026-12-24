@@ -15,6 +15,7 @@ import (
 	"github.com/trick77/almanach/internal/messaging"
 	"github.com/trick77/almanach/internal/redact"
 	"github.com/trick77/almanach/internal/store"
+	"github.com/trick77/ship/kit/logging"
 )
 
 // After a sync the poller reads the clone's build manifests at its head,
@@ -60,7 +61,7 @@ func (p *Poller) manifestsDue(ctx context.Context, j store.SyncJob, head string)
 	}
 	at, ok, err := m.Store.ManifestCommit(ctx, j.Repo.RepoID)
 	if err != nil {
-		p.Log.Warn("manifests_check_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error())
+		p.Log.Warn("manifests_check_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(err))
 		return false
 	}
 	return !ok || at != head
@@ -175,7 +176,7 @@ func (p *Poller) syncedManifests(ctx context.Context, j store.SyncJob, head stri
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			p.Log.Warn("manifests_read_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error())
+			p.Log.Warn("manifests_read_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(err))
 		}
 		return manifest.Read{}, false
 	}
@@ -227,7 +228,7 @@ func (p *Poller) topicsDue(ctx context.Context, j store.SyncJob, head string) bo
 	}
 	at, ok, err := m.Store.TopicsCommit(ctx, j.Repo.RepoID)
 	if err != nil {
-		p.Log.Warn("topics_check_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error())
+		p.Log.Warn("topics_check_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(err))
 		return false
 	}
 	return !ok || at != head
@@ -247,7 +248,7 @@ func (p *Poller) syncedTopics(ctx context.Context, j store.SyncJob, head string)
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			p.Log.Warn("topics_read_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error())
+			p.Log.Warn("topics_read_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(err))
 		}
 		return messaging.Read{}, false
 	}
@@ -322,7 +323,7 @@ func (p *Poller) saveTopics(ctx context.Context, j store.SyncJob, head string, r
 	switch {
 	case errors.Is(err, store.ErrNoRepo):
 	case err != nil:
-		p.Log.Warn("topics_save_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error())
+		p.Log.Warn("topics_save_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(err))
 	default:
 		p.Log.Info("topics_read", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "head", gitrepo.ShortSHA(head),
 			"topics", len(read.Topics), "schemas", len(read.Schemas))
@@ -339,7 +340,7 @@ func (p *Poller) endpointsDue(ctx context.Context, j store.SyncJob, head string)
 	}
 	at, ok, err := m.Store.EndpointsCommit(ctx, j.Repo.RepoID)
 	if err != nil {
-		p.Log.Warn("endpoints_check_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error())
+		p.Log.Warn("endpoints_check_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(err))
 		return false
 	}
 	return !ok || at != head
@@ -359,7 +360,7 @@ func (p *Poller) syncedEndpoints(ctx context.Context, j store.SyncJob, head stri
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			p.Log.Warn("endpoints_read_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error())
+			p.Log.Warn("endpoints_read_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(err))
 		}
 		return endpoints.Read{}, false
 	}
@@ -483,7 +484,7 @@ func (p *Poller) saveEndpoints(ctx context.Context, j store.SyncJob, head string
 	switch {
 	case errors.Is(err, store.ErrNoRepo):
 	case err != nil:
-		p.Log.Warn("endpoints_save_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error())
+		p.Log.Warn("endpoints_save_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(err))
 	default:
 		p.Log.Info("endpoints_read", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "head", gitrepo.ShortSHA(head),
 			"apis", len(read.APIs), "endpoints", len(read.Endpoints))
@@ -498,7 +499,7 @@ func (p *Poller) saveManifests(ctx context.Context, j store.SyncJob, head string
 	case errors.Is(err, store.ErrNoRepo):
 		// Removed while it was read.
 	case err != nil:
-		p.Log.Warn("manifests_save_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error())
+		p.Log.Warn("manifests_save_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(err))
 	default:
 		p.Log.Info("manifests_read", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "head", gitrepo.ShortSHA(head),
 			"provides", len(read.Provides), "requires", len(read.Requires))

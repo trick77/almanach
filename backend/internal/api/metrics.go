@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"io"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/netip"
@@ -19,6 +18,7 @@ import (
 	"github.com/trick77/almanach/internal/consolidate"
 	"github.com/trick77/almanach/internal/store"
 	"github.com/trick77/ship/kit/httpx"
+	"github.com/trick77/ship/kit/logging"
 	kitsecret "github.com/trick77/ship/kit/secret"
 	"github.com/trick77/ship/kit/version"
 )
@@ -93,7 +93,7 @@ func (d Deps) metrics(w http.ResponseWriter, r *http.Request) {
 		if _, sent := httpx.Bearer(r); sent && m != nil && m.logRefusal(time.Now()) {
 			// Its access line is routine (scrapes every few seconds): the
 			// refusal is logged here, with who sent it, once a minute.
-			d.Log.WarnContext(r.Context(), "metrics: a bearer was refused", slog.String("ip", httpx.ClientIP(r, 0)))
+			d.Log.WarnContext(r.Context(), "a bearer was refused", "area", "metrics", "ip", httpx.ClientIP(r, 0))
 		}
 		http.NotFound(w, r)
 		return
@@ -103,7 +103,7 @@ func (d Deps) metrics(w http.ResponseWriter, r *http.Request) {
 		err = m.addLedger(r.Context())
 	}
 	if err != nil {
-		d.Log.ErrorContext(r.Context(), "metrics: reading the store failed", "err", err.Error())
+		d.Log.ErrorContext(r.Context(), "reading the store failed", "area", "metrics", logging.Err(err))
 		httpx.WriteError(w, http.StatusInternalServerError, "metrics unavailable")
 		return
 	}

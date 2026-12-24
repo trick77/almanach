@@ -5,13 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"maps"
 	"path"
 	"regexp"
 	"runtime/debug"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -208,9 +206,10 @@ func decodePlan(raw json.RawMessage) (runPlan, error) {
 // page for the day; each deactivation past the budget costs that call. The
 // notes go on whatever it says. ok false: nothing to step now.
 func (w *Worker) nextRun(ctx context.Context) (store.BaselineRun, bool) {
+	ctx = logging.With(ctx, "area", areaBaseline)
 	r, ok, err := w.base.Store.NextRun(ctx)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: run queue read failed", logging.Err(err))
+		w.log.WarnContext(ctx, "run queue read failed", logging.Err(err))
 		return r, false
 	}
 	if !ok || r.State != store.RunQueued || r.Trigger == store.TriggerDeparture {
@@ -218,7 +217,7 @@ func (w *Worker) nextRun(ctx context.Context) (store.BaselineRun, bool) {
 	}
 	over, err := w.overBudget(ctx)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: spend read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "spend read failed, drain paused", logging.Err(err))
 		return r, false
 	}
 	if !over {
@@ -226,15 +225,14 @@ func (w *Worker) nextRun(ctx context.Context) (store.BaselineRun, bool) {
 	}
 	d, ok, err := w.base.Store.NextDeparture(ctx)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: run queue read failed", logging.Err(err))
+		w.log.WarnContext(ctx, "run queue read failed", logging.Err(err))
 		return r, false
 	}
 	if ok {
 		return d, true
 	}
 	if w.setWait(r.ID, WaitBudget) {
-		w.log.InfoContext(logging.With(ctx, "project", r.ProjectKey, "repo", r.Slug, "run_id", r.ID),
-			"baseline: the day's budget is spent, runs wait for the next day")
+		w.log.InfoContext(ctx, "the day's budget is spent, runs wait for the next day", "project", r.ProjectKey, "repo", r.Slug, "run_id", r.ID)
 	}
 	return r, false
 }
@@ -244,7 +242,7 @@ var errStop = errors.New("stop the drain")
 
 // stepRun runs one step of the run. Reports whether the drain may go on.
 func (w *Worker) stepRun(ctx context.Context, r store.BaselineRun) bool {
-	ctx = logging.With(ctx, "project", r.ProjectKey, "repo", r.Slug, "run_id", r.ID)
+	ctx = logging.With(ctx, "area", areaBaseline, "project", r.ProjectKey, "repo", r.Slug, "run_id", r.ID)
 	w.setBusy(Busy{Kind: KindRun, ProjectKey: r.ProjectKey, RepoSlug: r.Slug, RunID: r.ID})
 	defer w.clearBusy()
 	loaded := r
@@ -266,7 +264,7 @@ func (w *Worker) stepRun(ctx context.Context, r store.BaselineRun) bool {
 	// The poller holds the clone (a long clone or fetch): the step is
 	// taken again at the next wake or poll, the notes meanwhile go on.
 	if errors.Is(err, ErrCloneBusy) {
-		w.log.DebugContext(ctx, "baseline: clone busy, step deferred")
+		w.log.DebugContext(ctx, "clone busy, step deferred")
 		w.setWait(r.ID, WaitClone)
 		return false
 	}
@@ -291,7 +289,7 @@ var errPanicked = errors.New("panicked")
 func (w *Worker) step(ctx context.Context, r *store.BaselineRun) (err error) {
 	defer func() {
 		if p := recover(); p != nil {
-			w.log.ErrorContext(ctx, fmt.Sprintf("baseline: step panicked: %v", p), slog.String("stack", string(debug.Stack())))
+			w.log.ErrorContext(ctx, "step panicked", "panic", p, "stack", string(debug.Stack()))
 			err = fmt.Errorf("step %w: %v", errPanicked, p)
 		}
 	}()
@@ -344,7 +342,7 @@ func readErr(err error) error {
 func (w *Worker) save(ctx context.Context, r store.BaselineRun) error {
 	ok, err := w.base.Store.SaveRun(ctx, r)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: run progress not saved, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "run progress not saved, drain paused", logging.Err(err))
 		w.saveFailed = err
 		// A busy database is held off like a gateway: no next drain at
 		// once, into the same wait. Any other refusal holds longer each
@@ -360,7 +358,7 @@ func (w *Worker) save(ctx context.Context, r store.BaselineRun) error {
 	w.saveRun, w.savesRefused = 0, 0
 	w.writeOK()
 	if !ok {
-		w.log.InfoContext(ctx, "baseline: run gone (repository removed) or over, dropped")
+		w.log.InfoContext(ctx, "run gone (repository removed) or over, dropped")
 	}
 	return nil
 }
@@ -396,8 +394,8 @@ func (w *Worker) stepBusy(ctx context.Context, r *store.BaselineRun, prev store.
 		*r = prev
 		return fmt.Errorf("%s step given up after %d busy or refused database writes: %w", name, n, err)
 	}
-	w.log.WarnContext(ctx, fmt.Sprintf("baseline: %s step not written: %s, attempt %d of %d, kept for after the hold",
-		name, why, w.busyWrites, maxFoldAttempts), logging.Err(err))
+	w.log.WarnContext(ctx, "step not written, kept for after the hold", "step", name, "reason", why, "attempt", w.busyWrites,
+		"max_attempts", maxFoldAttempts, logging.Err(err))
 	return errStop
 }
 
@@ -435,7 +433,7 @@ func (w *Worker) stepWritten() {
 func (w *Worker) failRun(ctx context.Context, r store.BaselineRun, reason string) {
 	now := w.now().UTC()
 	r.State, r.Error, r.FinishedAt = store.RunFailed, reason, &now
-	w.log.WarnContext(ctx, "baseline: run failed: "+reason)
+	w.log.WarnContext(ctx, "run failed", "reason", reason)
 	_ = w.save(ctx, r)
 }
 
@@ -450,7 +448,7 @@ func (w *Worker) startRun(ctx context.Context, r *store.BaselineRun) error {
 	if plan.Departure {
 		now := w.now().UTC()
 		r.StartedAt, r.State, r.Error = &now, store.RunProject, ""
-		w.log.InfoContext(ctx, "baseline: departure run started: the repository leaves the project page")
+		w.log.InfoContext(ctx, "departure run started, the repository leaves the project page")
 		return w.save(ctx, *r)
 	}
 	if plan.Restyle != nil {
@@ -458,7 +456,7 @@ func (w *Worker) startRun(ctx context.Context, r *store.BaselineRun) error {
 	}
 	repos, err := w.base.Store.SourceRepos(ctx, r.ProjectKey)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: source repos read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "source repos read failed, drain paused", logging.Err(err))
 		return errStop
 	}
 	head := ""
@@ -478,12 +476,12 @@ func (w *Worker) startRun(ctx context.Context, r *store.BaselineRun) error {
 			return readErr(err)
 		}
 		if !ok {
-			w.log.InfoContext(ctx, "baseline: documented commit "+gitrepo.ShortSHA(r.BaseCommit)+" is not in the history any more, reading afresh")
+			w.log.InfoContext(ctx, "documented commit is not in the history any more, reading afresh", "commit", gitrepo.ShortSHA(r.BaseCommit))
 			r.Mode = store.RunFull
 		}
 	}
 	readsAfresh(r)
-	w.log.InfoContext(ctx, fmt.Sprintf("baseline: run started at %s (%s, %s)", gitrepo.ShortSHA(head), r.Mode, r.Trigger))
+	w.log.InfoContext(ctx, "run started", "head", gitrepo.ShortSHA(head), "mode", r.Mode, "trigger", r.Trigger)
 	return w.save(ctx, *r)
 }
 
@@ -527,15 +525,15 @@ func (w *Worker) call(ctx context.Context, r *store.BaselineRun, purpose string,
 		CachedTokens: res.Cost.CachedTokens, OutputTokens: res.Cost.OutputTokens, ReasoningTokens: res.Cost.ReasoningTokens,
 		CostNanoUSD: res.Cost.NanoUSD, CallID: res.Cost.CallID, Streamed: res.Cost.Streamed,
 	})
-	w.log.InfoContext(ctx, fmt.Sprintf("baseline: %s call %s (%s)", purpose, res.Outcome, res.Cost.LogLine()))
+	w.log.InfoContext(ctx, "model call done", callAttrs(purpose, res)...)
 	if gateway, retryAfter := gatewayClass(res); gateway {
 		w.hold(ctx, gatewayCause(res), retryAfter)
 		r.Attempts++
 		if r.Attempts >= maxFoldAttempts {
 			return false, fmt.Errorf("%s step given up after %d gateway failures: %s", purpose, r.Attempts, res.Outcome)
 		}
-		w.log.WarnContext(ctx, fmt.Sprintf("baseline: %s step not done: %s, attempt %d of %d, kept for after the hold",
-			purpose, res.Outcome, r.Attempts, maxFoldAttempts), logging.Err(res.Err))
+		w.log.WarnContext(ctx, "step not done, kept for after the hold", "purpose", purpose, "outcome", res.Outcome, "attempt", r.Attempts,
+			"max_attempts", maxFoldAttempts, logging.Err(res.Err))
 		if err := w.save(ctx, *r); err != nil {
 			return false, err
 		}
@@ -545,7 +543,7 @@ func (w *Worker) call(ctx context.Context, r *store.BaselineRun, purpose string,
 	r.Calls++
 	r.Attempts = 0
 	if res.Outcome != inference.OutcomeOK {
-		w.log.WarnContext(ctx, fmt.Sprintf("baseline: %s step failed: %s", purpose, res.Outcome), logging.Err(res.Err))
+		w.log.WarnContext(ctx, "step failed", "purpose", purpose, "outcome", res.Outcome, logging.Err(res.Err))
 		return false, nil
 	}
 	return true, nil
@@ -670,7 +668,7 @@ func (w *Worker) catalogue(ctx context.Context, r *store.BaselineRun) error {
 	if w.base.Limits.Router {
 		router, ok := w.base.Catalogue.(Router)
 		if !ok {
-			w.log.WarnContext(ctx, "baseline: router: "+errNoRouter.Error()+", catalogued instead")
+			w.log.WarnContext(ctx, "router not used, catalogued instead", logging.Err(errNoRouter))
 		} else {
 			ask, err := w.routerAskOnce(ctx, r, files, contracts, at)
 			switch {
@@ -691,7 +689,7 @@ func (w *Worker) catalogue(ctx context.Context, r *store.BaselineRun) error {
 				zeroFailed = true
 			}
 			if err != nil {
-				w.log.WarnContext(ctx, "baseline: router: "+err.Error()+", catalogued instead")
+				w.log.WarnContext(ctx, "router not used, catalogued instead", logging.Err(err))
 			}
 		}
 	}
@@ -743,7 +741,7 @@ func (w *Worker) routedCatalogue(ctx context.Context, r *store.BaselineRun, rout
 	// routeFits holds the prompt to a share of the budget; this one only
 	// guards that, and is the catalogue's turn, never the run's failure.
 	if err := w.planFits("the router", ask.prompt); err != nil {
-		w.log.WarnContext(ctx, "baseline: router: "+err.Error()+", catalogued instead")
+		w.log.WarnContext(ctx, "router not used, catalogued instead", logging.Err(err))
 		return false, nil //nolint:nilerr // logged; the catalogue plans the run
 	}
 	res := router.Route(ctx, ask.prompt)
@@ -752,15 +750,15 @@ func (w *Worker) routedCatalogue(ctx context.Context, r *store.BaselineRun, rout
 		return false, err
 	}
 	if !ok {
-		w.log.WarnContext(ctx, "baseline: router: its call failed ("+res.Outcome.String()+"), catalogued instead")
+		w.log.WarnContext(ctx, "router call failed, catalogued instead", "outcome", res.Outcome)
 		return false, nil
 	}
 	p, a := w.routedPlan(res.Subjects, files, contracts)
 	if len(a.unresolved) > 0 {
-		w.log.InfoContext(ctx, "baseline: router: paths naming no readable file, left out: "+strings.Join(a.unresolved, "; "))
+		w.log.InfoContext(ctx, "router paths naming no readable file left out", "paths", strings.Join(a.unresolved, "; "))
 	}
 	if !slices.ContainsFunc(a.named, func(n map[string]bool) bool { return len(n) > 0 }) {
-		w.log.WarnContext(ctx, "baseline: router: no path it named is a readable file, catalogued instead")
+		w.log.WarnContext(ctx, "router named no readable file, catalogued instead")
 		return false, nil
 	}
 	w.logStageZero(ctx, ask.z)
@@ -816,7 +814,7 @@ const churnWindow = 365 * 24 * time.Hour
 func (w *Worker) stageZero(ctx context.Context, r *store.BaselineRun, files []baseline.File, at time.Time) {
 	z, err := w.stageZeroOf(ctx, r, files, at)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: stage 0 skipped, the tree could not be read", logging.Err(err))
+		w.log.WarnContext(ctx, "stage 0 skipped, the tree could not be read", logging.Err(err))
 		return
 	}
 	w.logStageZero(ctx, z)
@@ -840,8 +838,8 @@ func (w *Worker) logStageZero(ctx context.Context, z baseline.StageZero) {
 	if z.Bytes > 0 {
 		share = int(z.SkeletonBytes * 100 / z.Bytes)
 	}
-	w.log.InfoContext(ctx, fmt.Sprintf("baseline: stage 0: %s, skeletons %s of %s (%d%%); %d imported by others (most %d), %d changed in a year",
-		plural(len(z.Skeletons), "file"), kib(z.SkeletonBytes), kib(z.Bytes), share, imported, most, touched))
+	w.log.InfoContext(ctx, "stage 0 built", "files", len(z.Skeletons), "skeleton_bytes", z.SkeletonBytes, "readable_bytes", z.Bytes,
+		"skeleton_percent", share, "imported_files", imported, "max_importers", most, "changed_in_a_year", touched)
 }
 
 // stageZeroOf is stage 0 over a run's readable files at its commit: every
@@ -860,7 +858,7 @@ func (w *Worker) stageZeroOf(ctx context.Context, r *store.BaselineRun, files []
 	}
 	churn, err := w.base.Code.Churn(ctx, r.ProjectKey, r.Slug, r.Commit, at.Add(-churnWindow))
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: stage 0 without churn", logging.Err(err))
+		w.log.WarnContext(ctx, "stage 0 without churn", logging.Err(err))
 	}
 	return baseline.BuildStageZero(bodies, churn), nil
 }
@@ -896,9 +894,6 @@ func (w *Worker) readableAt(ctx context.Context, r *store.BaselineRun, commit st
 	return sizes, nil
 }
 
-// kib is a byte count as the log shows it.
-func kib(n int64) string { return fmt.Sprintf("%d kB", baseline.KiB(n)) }
-
 // reconcilePlan is a reconcile's catalogue: the documented run's plan, the
 // changes since its commit mapped onto it, new files placed by a catalogue
 // call when there are any. next false: the step ended otherwise (a hold, a
@@ -906,7 +901,7 @@ func kib(n int64) string { return fmt.Sprintf("%d kB", baseline.KiB(n)) }
 func (w *Worker) reconcilePlan(ctx context.Context, r *store.BaselineRun, files []baseline.File) (runPlan, bool, error) {
 	doc, ok, err := w.base.Store.DocumentedRun(ctx, r.ProjectKey, r.Slug)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: documented run read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "documented run read failed, drain paused", logging.Err(err))
 		return runPlan{}, false, errStop
 	}
 	var old runPlan
@@ -958,7 +953,7 @@ func (w *Worker) reconcilePlan(ctx context.Context, r *store.BaselineRun, files 
 		why = "changes outweigh the plan"
 	}
 	if why != "" {
-		w.log.InfoContext(ctx, "baseline: reconcile reads the repository afresh", "why", why)
+		w.log.InfoContext(ctx, "reconcile reads the repository afresh", "reason", why)
 		r.Mode = store.RunFull
 		readsAfresh(r)
 		return runPlan{}, false, w.save(ctx, *r)
@@ -987,8 +982,8 @@ func (w *Worker) reconcilePlan(ctx context.Context, r *store.BaselineRun, files 
 		var res inference.CatalogueResult
 		ok := false
 		if n := inference.PromptTokens(prompt); n >= w.base.Limits.MaxInputTokens {
-			w.log.WarnContext(ctx, fmt.Sprintf("baseline: placing not asked: its prompt (about %d tokens) leaves nothing of the run's input token budget (%d)",
-				n, w.base.Limits.MaxInputTokens))
+			w.log.WarnContext(ctx, "placing not asked, its prompt leaves nothing of the run's input token budget", "prompt_tokens_est", n,
+				"max_input_tokens", w.base.Limits.MaxInputTokens)
 		} else {
 			res = w.base.Catalogue.Catalogue(ctx, prompt)
 			if ok, err = w.call(ctx, r, store.PurposeCatalogue, res.Call); err != nil {
@@ -1085,7 +1080,7 @@ func (w *Worker) planned(ctx context.Context, r *store.BaselineRun, plan runPlan
 		// Nothing to read again. A reconcile whose summary stands ends
 		// here, in one write; otherwise the project step still runs, and
 		// folds when the last run skipped it.
-		w.log.InfoContext(ctx, "baseline: nothing to read again")
+		w.log.InfoContext(ctx, "nothing to read again")
 		if r.Mode == store.RunReconcile && !plan.SummaryChanged {
 			page, err := w.projectPage(ctx, r.ProjectKey)
 			if err != nil {
@@ -1103,7 +1098,7 @@ func (w *Worker) planned(ctx context.Context, r *store.BaselineRun, plan runPlan
 			if skip {
 				repo, ok, err := w.store.CurrentPage(ctx, store.ScopeRepository, r.ProjectKey, r.Slug)
 				if err != nil {
-					w.log.WarnContext(ctx, "baseline: repository page read failed, drain paused", logging.Err(err))
+					w.log.WarnContext(ctx, "repository page read failed, drain paused", logging.Err(err))
 					return errStop
 				}
 				if !ok || repo.MapStands() {
@@ -1116,7 +1111,7 @@ func (w *Worker) planned(ctx context.Context, r *store.BaselineRun, plan runPlan
 	}
 
 	r.State = store.RunDescribing
-	w.log.InfoContext(ctx, fmt.Sprintf("baseline: %d subjects catalogued, %d to read, overview %v", len(plan.Subjects), len(plan.Read), plan.Overview))
+	w.log.InfoContext(ctx, "subjects catalogued", "subjects", len(plan.Subjects), "to_read", len(plan.Read), "overview", plan.Overview)
 	return w.save(ctx, *r)
 }
 
@@ -1190,7 +1185,7 @@ func (w *Worker) describeStep(ctx context.Context, r *store.BaselineRun) error {
 	}
 	page, _, err := w.store.CurrentPage(ctx, store.ScopeRepository, r.ProjectKey, r.Slug)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: repository page read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "repository page read failed, drain paused", logging.Err(err))
 		return errStop
 	}
 	// Only a step that will make a call asks; a held one has read no file.
@@ -1206,7 +1201,7 @@ func (w *Worker) describeStep(ctx context.Context, r *store.BaselineRun) error {
 	if w.libsRun != r.ID {
 		libs, err := w.base.Store.Shared(ctx, r.ProjectKey, r.Slug)
 		if err != nil {
-			w.log.WarnContext(ctx, "baseline: shared repositories read failed, drain paused", logging.Err(err))
+			w.log.WarnContext(ctx, "shared repositories read failed, drain paused", logging.Err(err))
 			return errStop
 		}
 		repos, err := w.repoSummaries(ctx, r)
@@ -1215,12 +1210,12 @@ func (w *Worker) describeStep(ctx context.Context, r *store.BaselineRun) error {
 		}
 		msgs, err := w.base.Store.Messaging(ctx)
 		if err != nil {
-			w.log.WarnContext(ctx, "baseline: topics read failed, drain paused", logging.Err(err))
+			w.log.WarnContext(ctx, "topics read failed, drain paused", logging.Err(err))
 			return errStop
 		}
 		in, err := w.base.Store.Interfaces(ctx)
 		if err != nil {
-			w.log.WarnContext(ctx, "baseline: interfaces read failed, drain paused", logging.Err(err))
+			w.log.WarnContext(ctx, "interfaces read failed, drain paused", logging.Err(err))
 			return errStop
 		}
 		w.libsRun, w.libs, w.siblings = r.ID, sharedRepos(libs, false), siblingInterfaces(repos, r.Slug)
@@ -1245,7 +1240,7 @@ func (w *Worker) describeStep(ctx context.Context, r *store.BaselineRun) error {
 			}
 			all, err := w.base.Store.RepoProblems(ctx, r.ProjectKey, r.Slug, until)
 			if err != nil {
-				w.log.WarnContext(ctx, "baseline: problem areas read failed, drain paused", logging.Err(err))
+				w.log.WarnContext(ctx, "problem areas read failed, drain paused", logging.Err(err))
 				return errStop
 			}
 			w.problemsRun, w.problems = r.ID, append([]store.RepoProblem{}, all...)
@@ -1276,10 +1271,10 @@ func (w *Worker) describeStep(ctx context.Context, r *store.BaselineRun) error {
 	if overview {
 		plan.Docs = read
 	}
-	res.Patch.Statements, res.Patch.Added = w.asNew(ctx, "baseline: "+name, page.Statements, res.Patch.Statements, res.Patch.Added)
+	res.Patch.Statements, res.Patch.Added = w.asNew(ctx, name, page.Statements, res.Patch.Statements, res.Patch.Added)
 	// A step shown no problem area had no evidence for a new pitfall.
 	if len(problems) == 0 {
-		res.Patch.Added = unbackedPitfalls(ctx, w.log, "baseline: "+name, res.Patch.Added)
+		res.Patch.Added = unbackedPitfalls(ctx, w.log, name, res.Patch.Added)
 	}
 	return w.foldPatch(ctx, r, &plan, name, overview, page, res.Patch, baseline.Exists(tree), newer)
 }
@@ -1293,7 +1288,7 @@ func (w *Worker) foldPatch(ctx context.Context, r *store.BaselineRun, plan *runP
 	// cannot judge yet has its part read again by the next reconcile.
 	patch, leftAlone, again := strikeHeld(patch, newer)
 	if len(leftAlone) > 0 {
-		w.log.InfoContext(ctx, "baseline: "+name+": left alone: "+strings.Join(leftAlone, ", "))
+		w.log.InfoContext(ctx, "statements left alone", "step", name, "items", strings.Join(leftAlone, ", "))
 	}
 	if again {
 		if overview {
@@ -1304,7 +1299,7 @@ func (w *Worker) foldPatch(ctx context.Context, r *store.BaselineRun, plan *runP
 	}
 	applied := baseline.ApplyPatch(page.Statements, patch, exists, validFor(store.ScopeRepository))
 	if len(applied.Unknown) > 0 {
-		w.log.WarnContext(ctx, "baseline: "+name+": unknown ids left out", slog.Any("ids", applied.Unknown))
+		w.log.WarnContext(ctx, "unknown ids left out", "step", name, "ids", applied.Unknown)
 	}
 	// A path the model names for a statement it wrote is held to the tree,
 	// forgiven its spelling: a path the tree does not have is invented.
@@ -1315,7 +1310,7 @@ func (w *Worker) foldPatch(ctx context.Context, r *store.BaselineRun, plan *runP
 	}
 	next, err := w.store.NextStatementID(ctx, store.ScopeRepository, r.ProjectKey, r.Slug)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: statement id read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "statement id read failed, drain paused", logging.Err(err))
 		return errStop
 	}
 	// ApplyPatch left out what attach would refuse, so a reason here is a
@@ -1353,12 +1348,12 @@ func (w *Worker) foldPatch(ctx context.Context, r *store.BaselineRun, plan *runP
 	// the same, the summary left to a later step (user, 2026-11-01).
 	chars := prose(summary, statements)
 	if strings.TrimSpace(summary) == "" {
-		w.log.WarnContext(ctx, "baseline: "+name+": no summary yet, the statements taken without one")
+		w.log.WarnContext(ctx, "no summary yet, the statements taken without one", "step", name)
 	}
 	grown, added := growth(page, summary, statements)
-	w.log.InfoContext(ctx, fmt.Sprintf("baseline: %s: page grew by %d chars of prose; %s; %d returned unchanged",
-		name, grown, plural(added, "new statement"), returnedUnchanged(page.Statements, patch)))
-	logLeftOut(ctx, w.log, "baseline: "+name, leftOut)
+	w.log.InfoContext(ctx, "page grew", "step", name, "grown_chars", grown, "new_statements", added,
+		"returned_unchanged", returnedUnchanged(page.Statements, patch))
+	logLeftOut(ctx, w.log, name, leftOut)
 	if summary != page.Summary {
 		plan.SummaryChanged = true
 	}
@@ -1368,7 +1363,7 @@ func (w *Worker) foldPatch(ctx context.Context, r *store.BaselineRun, plan *runP
 		return err
 	}
 	if summary == page.Summary && sameStatements(page.Statements, statements) && sameChecks(statements, page.Statements) {
-		w.log.InfoContext(ctx, "baseline: "+name+": page identical, no revision")
+		w.log.InfoContext(ctx, "page identical, no revision", "step", name)
 		return w.save(ctx, *r)
 	}
 	runID := r.ID
@@ -1377,12 +1372,12 @@ func (w *Worker) foldPatch(ctx context.Context, r *store.BaselineRun, plan *runP
 		Chars: chars, SourceKind: store.FromBaseline, SourceCommit: r.Commit, BaselineRunID: &runID,
 	}, *r)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: revision write failed", logging.Err(err))
+		w.log.WarnContext(ctx, "revision write failed", logging.Err(err))
 		return w.stepBusy(ctx, r, prev, name, err)
 	}
 	w.stepWritten()
 	if ok {
-		w.log.InfoContext(ctx, fmt.Sprintf("baseline: %s: repository description revision %d (%d statements, %d chars)", name, n, len(statements), chars))
+		w.log.InfoContext(ctx, "repository description written", "step", name, "revision", n, "statements", len(statements), "chars", chars)
 	}
 	return nil
 }
@@ -1531,7 +1526,7 @@ func (w *Worker) newerIDs(ctx context.Context, r *store.BaselineRun, statements 
 		return nil, errPlaceAgain
 	}
 	if unsure > 0 {
-		w.log.WarnContext(ctx, fmt.Sprintf("baseline: %d statements read-only this step, git could not place their merge commits", unsure))
+		w.log.WarnContext(ctx, "statements read-only this step, git could not place their merge commits", "statements", unsure)
 	}
 	return newer, nil
 }
@@ -1567,8 +1562,7 @@ func (w *Worker) place(ctx context.Context, r *store.BaselineRun, commit string,
 		failed[commit] = true
 		if _, seen := w.placeSince[commit]; !seen {
 			w.placeSince[commit] = w.now()
-			w.log.WarnContext(ctx, "baseline: merge commit not placed, step held",
-				"commit", gitrepo.ShortSHA(commit), logging.Err(err))
+			w.log.WarnContext(ctx, "merge commit not placed, step held", "commit", gitrepo.ShortSHA(commit), logging.Err(err))
 		}
 		return unknown, nil
 	}
@@ -1602,7 +1596,8 @@ func inTree(files []string, exists func(string) bool) []string {
 // skipPart counts a part the run could not fold and moves on; the next
 // reconcile reads it again.
 func (w *Worker) skipPart(ctx context.Context, r *store.BaselineRun, plan *runPlan, code baseline.Skip, why string) error {
-	w.log.WarnContext(ctx, "baseline: "+partLabel(*plan, r.Step)+" skipped: "+why)
+	name, _ := partAt(*plan, r.Step)
+	w.log.WarnContext(ctx, "step skipped", "step", name, "reason", why)
 	r.Skipped++
 	plan.skipAt(r.Step, code)
 	r.Step++
@@ -1630,7 +1625,7 @@ func skipFor(o inference.Outcome) baseline.Skip {
 // endReading stops the reading steps: every part not read yet is skipped,
 // and the run goes on to its project step.
 func (w *Worker) endReading(ctx context.Context, r *store.BaselineRun, plan *runPlan, code baseline.Skip, why string) error {
-	w.log.WarnContext(ctx, "baseline: reading ends: "+why)
+	w.log.WarnContext(ctx, "reading ends", "reason", why)
 	for i := r.Step; i < plan.steps(); i++ {
 		r.Skipped++
 		plan.skipAt(i, code)
@@ -1644,16 +1639,17 @@ func (w *Worker) endReading(ctx context.Context, r *store.BaselineRun, plan *run
 
 // repoMapName names the map step in the log; never on the skipped list: a
 // stale map is redrawn by the next run, no reconcile needs it.
-const repoMapName = "the repository map"
+const repoMapName = "repository map"
 
 // The overview and the project step in log lines. Never a key: a subject
 // may carry either name (the model names them), so the plan holds the two
 // by baseline.Part.
 const (
-	overviewLabel = "the overview"
-	projectLabel  = "the project"
-	// projectMapAt heads the system map's log lines, drawn or carried.
-	projectMapAt = "baseline: " + projectLabel + " map"
+	overviewLabel = "overview"
+	projectLabel  = "project"
+	// projectMapAt is the step on the system map's log lines, drawn or
+	// carried.
+	projectMapAt = projectLabel + " map"
 )
 
 // partAt is reading step i: the overview, or a subject by name. The name
@@ -1669,16 +1665,6 @@ func partAt(plan runPlan, i int) (name string, overview bool) {
 		return plan.Read[i], false
 	}
 	return "", false
-}
-
-// partLabel is reading step i in a log line: the overview as itself, a
-// subject quoted, so one named like a step still reads as a subject.
-func partLabel(plan runPlan, i int) string {
-	name, overview := partAt(plan, i)
-	if overview {
-		return name
-	}
-	return "the subject " + strconv.Quote(name)
 }
 
 // skipAt marks reading step i skipped for code: the overview by its Part,
@@ -1821,11 +1807,11 @@ func (w *Worker) projectStep(ctx context.Context, r *store.BaselineRun) error {
 	}
 	repoPage, ok, err := w.store.CurrentPage(ctx, store.ScopeRepository, r.ProjectKey, r.Slug)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: repository page read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "repository page read failed, drain paused", logging.Err(err))
 		return errStop
 	}
 	if !ok {
-		w.log.InfoContext(ctx, "baseline: no repository description to fold into the project")
+		w.log.InfoContext(ctx, "no repository description to fold into the project")
 		return w.projectOver(ctx, r, plan)
 	}
 	if repos == nil {
@@ -1835,7 +1821,7 @@ func (w *Worker) projectStep(ctx context.Context, r *store.BaselineRun) error {
 	}
 	libs, err := w.base.Store.Shared(ctx, r.ProjectKey, "")
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: shared repositories read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "shared repositories read failed, drain paused", logging.Err(err))
 		return errStop
 	}
 	departed, err := w.departed(ctx, r.ProjectKey)
@@ -1891,7 +1877,7 @@ func (w *Worker) projectStep(ctx context.Context, r *store.BaselineRun) error {
 	// The project page is laid out by the project step's outline, as a
 	// repository's by its map step: in the revision the step writes, or in
 	// place on the page as it stands.
-	at := "baseline: " + projectLabel
+	at := projectLabel
 	if rev != nil {
 		rev.Statements = w.applyOutline(ctx, at, rev.Statements, res.Outline)
 	} else if projectPage.RevisionID != 0 {
@@ -1924,7 +1910,7 @@ func (w *Worker) projectRestyled(ctx context.Context, r *store.BaselineRun, firs
 	// By the run: one gone with its repository, or over, wrote nothing to
 	// mark (writeProject and projectOver report no write of a run over).
 	if err := w.base.Store.MarkProjectRestyled(ctx, r.ID, prompts.ProjectEpoch); err != nil {
-		w.log.WarnContext(ctx, "baseline: project restyle epoch not written, a restyle takes the page later", logging.Err(err))
+		w.log.WarnContext(ctx, "project restyle epoch not written, a restyle takes the page later", logging.Err(err))
 	}
 }
 
@@ -1939,12 +1925,12 @@ func (w *Worker) writeProject(ctx context.Context, r *store.BaselineRun, plan ru
 	}
 	n, ok, err := w.base.Store.ApplyBaselineStep(ctx, *rev, *r)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: project revision write failed", logging.Err(err))
+		w.log.WarnContext(ctx, "project revision write failed", logging.Err(err))
 		return w.stepBusy(ctx, r, prev, "project", err)
 	}
 	w.stepWritten()
 	if ok {
-		w.log.InfoContext(ctx, fmt.Sprintf("baseline: project description revision %d (%d statements, %d chars)", n, len(rev.Statements), rev.Chars))
+		w.log.InfoContext(ctx, "project description written", "step", projectLabel, "revision", n, "statements", len(rev.Statements), "chars", rev.Chars)
 	}
 	return nil
 }
@@ -1964,11 +1950,11 @@ func (w *Worker) writeProject(ctx context.Context, r *store.BaselineRun, plan ru
 func (w *Worker) projectStands(ctx context.Context, r *store.BaselineRun, plan runPlan, page store.Page) (bool, []store.RepoSummary, error) {
 	n, err := w.store.SourceRepoCount(ctx, r.ProjectKey)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: project source read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "project source read failed, drain paused", logging.Err(err))
 		return false, nil, errStop
 	}
 	if store.Single(n) {
-		w.log.InfoContext(ctx, "baseline: project step left out, a project of one")
+		w.log.InfoContext(ctx, "project step left out, a project of one")
 		return true, nil, nil
 	}
 	if page.RevisionID == 0 || r.Mode != store.RunReconcile || plan.SummaryChanged {
@@ -1980,7 +1966,7 @@ func (w *Worker) projectStands(ctx context.Context, r *store.BaselineRun, plan r
 	// kept), whatever a reconcile reads. A deactivated one is no part of it.
 	rows, err := w.base.Store.SourceRepos(ctx, r.ProjectKey)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: project repositories read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "project repositories read failed, drain paused", logging.Err(err))
 		return false, nil, errStop
 	}
 	for _, row := range rows {
@@ -1995,7 +1981,7 @@ func (w *Worker) projectStands(ctx context.Context, r *store.BaselineRun, plan r
 	// fold does, its prompt naming the departed.
 	due, err := w.base.Store.DepartureDue(ctx, r.ProjectKey)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: departure read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "departure read failed, drain paused", logging.Err(err))
 		return false, nil, errStop
 	}
 	if due {
@@ -2016,7 +2002,7 @@ func (w *Worker) projectStands(ctx context.Context, r *store.BaselineRun, plan r
 func (w *Worker) repoSummaries(ctx context.Context, r *store.BaselineRun) ([]store.RepoSummary, error) {
 	repos, err := w.base.Store.RepoSummaries(ctx, r.ProjectKey)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: project repositories read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "project repositories read failed, drain paused", logging.Err(err))
 		return nil, errStop
 	}
 	return repos, nil
@@ -2062,7 +2048,7 @@ func (w *Worker) judgeInPlace(ctx context.Context, page store.Page, shape string
 		return
 	}
 	if _, err := w.base.Store.JudgeShape(ctx, page.RevisionID, shape); err != nil {
-		w.log.WarnContext(ctx, "baseline: "+projectLabel+": shape not set, judged again by the next step", logging.Err(err))
+		w.log.WarnContext(ctx, "shape not set, judged again by the next step", "step", projectLabel, logging.Err(err))
 	}
 }
 
@@ -2095,13 +2081,12 @@ func (w *Worker) judgedShape(ctx context.Context, label string, page store.Page,
 	}
 	switch {
 	case page.RevisionID == 0:
-		w.log.InfoContext(ctx, "baseline: "+label+": judged a "+shape, slog.String("reason", s.Reason))
+		w.log.InfoContext(ctx, "shape judged", "step", label, "shape", shape, "reason", s.Reason)
 	case page.Shape == "":
-		w.log.InfoContext(ctx, "baseline: "+label+": judged a "+shape+" for the first time", slog.String("reason", s.Reason),
-			slog.Int("statements", len(page.Statements)))
+		w.log.InfoContext(ctx, "shape judged for the first time", "step", label, "shape", shape, "reason", s.Reason, "statements", len(page.Statements))
 	case shape != page.Shape:
-		w.log.WarnContext(ctx, "baseline: "+label+": judged a "+shape+", was a "+page.Shape, slog.String("reason", s.Reason),
-			slog.Int("statements", len(page.Statements)))
+		w.log.WarnContext(ctx, "shape changed", "step", label, "shape", shape, "old_shape", page.Shape, "reason", s.Reason,
+			"statements", len(page.Statements))
 	}
 	return shape
 }
@@ -2111,13 +2096,13 @@ func (w *Worker) judgedShape(ctx context.Context, label string, page store.Page,
 // shape set; nil when that is the page as it stands. proposed is what the
 // answer offered beside the summary, left out and logged.
 func (w *Worker) collectionRevision(ctx context.Context, r *store.BaselineRun, page store.Page, summary string, proposed []inference.Statement) *store.NewRevision {
-	at := "baseline: " + projectLabel
+	at := projectLabel
 	if len(proposed) > 0 {
-		w.log.WarnContext(ctx, at+": statements of a collection left out", slog.Int("statements", len(proposed)))
+		w.log.WarnContext(ctx, "statements of a collection left out", "step", at, "statements", len(proposed))
 	}
 	if len(page.Statements) > 0 {
-		w.log.WarnContext(ctx, at+": a collection holds no statements, dropped", slog.Int("statements", len(page.Statements)),
-			slog.Any("ids", statementIDs(page.Statements)))
+		w.log.WarnContext(ctx, "a collection holds no statements, dropped", "step", at, "statements", len(page.Statements),
+			"ids", statementIDs(page.Statements))
 	}
 	if page.RevisionID != 0 && page.Collection() && summary == page.Summary && len(page.Statements) == 0 && page.Map == nil {
 		return nil
@@ -2143,7 +2128,7 @@ func statementIDs(statements []store.Statement) []string {
 func (w *Worker) innerEdges(ctx context.Context, key string) ([]store.Edge, error) {
 	edges, err := w.base.Store.InnerEdges(ctx, key)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: project dependencies read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "project dependencies read failed, drain paused", logging.Err(err))
 		return nil, errStop
 	}
 	return edges, nil
@@ -2160,7 +2145,7 @@ func (w *Worker) innerEdges(ctx context.Context, key string) ([]store.Edge, erro
 func (w *Worker) projectPage(ctx context.Context, key string) (store.Page, error) {
 	page, _, err := w.store.CurrentPage(ctx, store.ScopeProject, key, "")
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: project page read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "project page read failed, drain paused", logging.Err(err))
 		return store.Page{}, errStop
 	}
 	// TRANSITIONAL(untagged-map): Remove when every stored map carries tags.
@@ -2217,7 +2202,7 @@ func (w *Worker) projectRevision(ctx context.Context, r *store.BaselineRun, plan
 	// An empty summary costs only itself: the stored one stays, the rest of
 	// the answer is taken; a first page takes its statements without one.
 	if strings.TrimSpace(summary) == "" {
-		w.log.WarnContext(ctx, "baseline: "+projectLabel+": empty summary left out, the stored one kept")
+		w.log.WarnContext(ctx, "empty summary left out, the stored one kept", "step", projectLabel)
 		summary = page.Summary
 	}
 	if shape == store.ShapeCollection {
@@ -2225,16 +2210,16 @@ func (w *Worker) projectRevision(ctx context.Context, r *store.BaselineRun, plan
 	}
 	next, err := w.store.NextStatementID(ctx, store.ScopeProject, r.ProjectKey, "")
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: statement id read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "statement id read failed, drain paused", logging.Err(err))
 		return nil, nil, "", errStop
 	}
 	answer := *d
-	answer.Statements, answer.Added = w.asNew(ctx, "baseline: "+projectLabel, page.Statements, d.Statements, d.Added)
+	answer.Statements, answer.Added = w.asNew(ctx, projectLabel, page.Statements, d.Statements, d.Added)
 	d = &answer
-	current := w.projectDrops(ctx, "baseline: "+projectLabel, page.Statements, d.Drop, d.Statements)
+	current := w.projectDrops(ctx, projectLabel, page.Statements, d.Drop, d.Statements)
 	applied := baseline.ApplyPatch(current, inference.Patch{Statements: d.Statements, Added: d.Added}, noTree, validFor(store.ScopeProject))
 	if len(applied.Unknown) > 0 {
-		w.log.WarnContext(ctx, "baseline: "+projectLabel+": unknown ids left out", slog.Any("ids", applied.Unknown))
+		w.log.WarnContext(ctx, "unknown ids left out", "step", projectLabel, "ids", applied.Unknown)
 	}
 	// ApplyPatch left out what attach would refuse, so a reason here is a
 	// bug, and costs the step.
@@ -2247,13 +2232,13 @@ func (w *Worker) projectRevision(ctx context.Context, r *store.BaselineRun, plan
 	// No ceiling: a description is documentation, never cut to a size
 	// (user, 2026-11-01).
 	chars := prose(summary, statements)
-	logLeftOut(ctx, w.log, "baseline: "+projectLabel, leftOut)
+	logLeftOut(ctx, w.log, projectLabel, leftOut)
 	drawn, retry, err := w.revisionMap(ctx, r, page, d.Map, slugs)
 	if err != nil {
 		return nil, nil, "", err
 	}
 	if summary == page.Summary && sameStatements(page.Statements, statements) && diagram.Equal(drawn, page.Map) && !shapeMoves(page, shape) {
-		w.log.InfoContext(ctx, "baseline: project description identical, no revision")
+		w.log.InfoContext(ctx, "project description identical, no revision")
 		return nil, retry, "", nil
 	}
 	runID := r.ID
@@ -2302,13 +2287,13 @@ func (w *Worker) projectDrops(ctx context.Context, at string, page []store.State
 		}
 	}
 	if len(unknown) > 0 {
-		w.log.WarnContext(ctx, at+": drop of unknown ids left out", slog.Any("ids", unknown))
+		w.log.WarnContext(ctx, "drop of unknown ids left out", "step", at, "ids", unknown)
 	}
 	if len(both) > 0 {
-		w.log.WarnContext(ctx, at+": drop of an edited statement left out, the edit taken", slog.Any("ids", both))
+		w.log.WarnContext(ctx, "drop of an edited statement left out, the edit taken", "step", at, "ids", both)
 	}
 	if len(gone) > 0 {
-		w.log.InfoContext(ctx, at+": statements dropped", slog.Int("dropped", len(gone)), slog.Any("taught_by_pull_requests", taught))
+		w.log.InfoContext(ctx, "statements dropped", "step", at, "statements", len(gone), "taught_by_pull_requests", taught)
 	}
 	return slices.DeleteFunc(slices.Clone(page), func(s store.Statement) bool { return gone[s.ID] })
 }
@@ -2324,15 +2309,15 @@ func (w *Worker) projectDrops(ctx context.Context, at string, page []store.State
 // description, nor pays for it twice.
 func (w *Worker) revisionMap(ctx context.Context, r *store.BaselineRun, page store.Page, proposed *diagram.Diagram,
 	slugs []string) (*diagram.Diagram, *mapRetry, error) {
-	at := "baseline: " + projectLabel + " map"
+	at := projectLabel + " map"
 	if !diagram.MapFits(len(slugs)) {
 		if proposed != nil || page.Map != nil {
-			w.log.InfoContext(ctx, fmt.Sprintf("%s: %d repositories, more than a map holds, none drawn", at, len(slugs)))
+			w.log.InfoContext(ctx, "more repositories than a map holds, none drawn", "step", at, "repositories", len(slugs))
 		}
 		return nil, nil, nil
 	}
 	if proposed == nil {
-		w.log.WarnContext(ctx, at+": none returned, the stored one kept")
+		w.log.WarnContext(ctx, "no map returned, the stored one kept", "step", at)
 		return w.carriedMap(ctx, page, slugs), nil, nil
 	}
 	drawn, why, draft := w.projectMapOf(ctx, proposed, slugs)
@@ -2344,7 +2329,7 @@ func (w *Worker) revisionMap(ctx context.Context, r *store.BaselineRun, page sto
 		return nil, nil, err
 	}
 	if !room {
-		w.log.WarnContext(ctx, at+": not asked again, no call to spare, the stored one kept")
+		w.log.WarnContext(ctx, "map not asked again, the stored one kept", "step", at, "reason", "no call to spare")
 		return w.asStored(ctx, page, slugs), nil, nil
 	}
 	return w.asStored(ctx, page, slugs), &mapRetry{Draft: draft, Why: why, Tries: 1}, nil
@@ -2360,12 +2345,12 @@ func (w *Worker) projectMapOf(ctx context.Context, proposed *diagram.Diagram, sl
 	at := projectMapAt
 	repaired, dropped := baseline.RepairEdges(proposed)
 	if len(dropped) > 0 {
-		w.log.InfoContext(ctx, at+": self or repeated edges taken out: "+strings.Join(dropped, ", "))
+		w.log.InfoContext(ctx, "self or repeated edges taken out", "step", at, "items", strings.Join(dropped, ", "))
 	}
 	runtime := w.runtimeOnly(ctx, at, w.withoutDeparted(ctx, repaired, slugs))
 	drawn, why := baseline.CheckNewMap(baseline.LabelRepos(runtime), slugs, baseline.MapCaps)
 	if why != "" {
-		w.log.WarnContext(ctx, at+" refused ("+why+")", slog.String("nodes", mapLabels(runtime)))
+		w.log.WarnContext(ctx, "map refused", "step", at, "reason", why, "labels", mapLabels(runtime))
 		return nil, why, runtime
 	}
 	return drawn, "", nil
@@ -2388,7 +2373,7 @@ func (w *Worker) repoRuntimeOnly(ctx context.Context, at string, m *diagram.Diag
 
 func (w *Worker) logLeftOut(ctx context.Context, at string, dropped []string) {
 	if len(dropped) > 0 {
-		w.log.InfoContext(ctx, at+": not run in production, left out: "+strings.Join(dropped, ", "))
+		w.log.InfoContext(ctx, "not run in production, left out", "step", at, "items", strings.Join(dropped, ", "))
 	}
 }
 
@@ -2407,7 +2392,7 @@ func (w *Worker) asStored(ctx context.Context, page store.Page, slugs []string) 
 func (w *Worker) mapRetryRoom(ctx context.Context, r *store.BaselineRun) (bool, error) {
 	repo, ok, err := w.store.CurrentPage(ctx, store.ScopeRepository, r.ProjectKey, r.Slug)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: repository page read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "repository page read failed, drain paused", logging.Err(err))
 		return false, errStop
 	}
 	kept := 0
@@ -2427,10 +2412,10 @@ func (w *Worker) mapRetryRoom(ctx context.Context, r *store.BaselineRun) (bool, 
 // sentinel, so a later run asks again. A hold of the gateway leaves the
 // step where it is, resumed after the hold.
 func (w *Worker) projectMapStep(ctx context.Context, r *store.BaselineRun, plan runPlan) error {
-	at := "baseline: " + projectLabel + " map"
+	at := projectLabel + " map"
 	retry := plan.ProjectMap
 	cut := func(why string) error {
-		w.log.WarnContext(ctx, at+": not asked again ("+why+"), the stored one kept")
+		w.log.WarnContext(ctx, "map not asked again, the stored one kept", "step", at, "reason", why)
 		plan.ProjectMap = nil
 		return w.projectOver(ctx, r, plan)
 	}
@@ -2447,7 +2432,7 @@ func (w *Worker) projectMapStep(ctx context.Context, r *store.BaselineRun, plan 
 	}
 	repoPage, _, err := w.store.CurrentPage(ctx, store.ScopeRepository, r.ProjectKey, r.Slug)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: repository page read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "repository page read failed, drain paused", logging.Err(err))
 		return errStop
 	}
 	repos, err := w.repoSummaries(ctx, r)
@@ -2456,7 +2441,7 @@ func (w *Worker) projectMapStep(ctx context.Context, r *store.BaselineRun, plan 
 	}
 	libs, err := w.base.Store.Shared(ctx, r.ProjectKey, "")
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: shared repositories read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "shared repositories read failed, drain paused", logging.Err(err))
 		return errStop
 	}
 	departed, err := w.departed(ctx, r.ProjectKey)
@@ -2494,7 +2479,7 @@ func (w *Worker) projectMapStep(ctx context.Context, r *store.BaselineRun, plan 
 			}
 			return w.save(ctx, *r)
 		}
-		w.log.WarnContext(ctx, at+": still refused, the stored one kept")
+		w.log.WarnContext(ctx, "map still refused, the stored one kept", "step", at)
 		m = w.carriedMap(ctx, projectPage, slugs(repos))
 	}
 	plan.ProjectMap = nil
@@ -2598,7 +2583,7 @@ func (w *Worker) carriedMap(ctx context.Context, page store.Page, slugs []string
 func (w *Worker) withoutDeparted(ctx context.Context, m *diagram.Diagram, slugs []string) *diagram.Diagram {
 	trimmed, gone := baseline.DropDeparted(m, slugs)
 	if len(gone) > 0 {
-		w.log.InfoContext(ctx, "baseline: "+projectLabel+" map: no longer source repositories, left out: "+strings.Join(gone, ", "))
+		w.log.InfoContext(ctx, "no longer source repositories, left out", "step", projectMapAt, "repos", strings.Join(gone, ","))
 	}
 	return trimmed
 }
@@ -2616,7 +2601,7 @@ func slugs(repos []store.RepoSummary) []string {
 // skipProject ends the run without its project step, counted as a skipped
 // part and named on the plan, so the next reconcile folds the project.
 func (w *Worker) skipProject(ctx context.Context, r *store.BaselineRun, plan runPlan, code baseline.Skip, why string) error {
-	w.log.WarnContext(ctx, "baseline: "+projectLabel+" skipped: "+why)
+	w.log.WarnContext(ctx, "step skipped", "step", projectLabel, "reason", why)
 	r.Skipped++
 	plan.SkipStep(baseline.PartProject, code)
 	return w.projectOver(ctx, r, plan)
@@ -2659,20 +2644,20 @@ func (w *Worker) projectOver(ctx context.Context, r *store.BaselineRun, plan run
 // map is optional: a database busy past its attempts ends the run done
 // without it, never failed.
 func (w *Worker) repoMapStep(ctx context.Context, r *store.BaselineRun, plan runPlan) error {
-	at := "baseline: " + repoMapName
+	at := repoMapName
 	retry := plan.RepoMap
 	plan.RepoMap = nil
 	if r.Calls >= w.base.Limits.MaxCalls {
-		w.log.WarnContext(ctx, at+" skipped: the run's calls are spent, the stored one kept")
+		w.log.WarnContext(ctx, "step skipped, the stored map kept", "step", at, "reason", "the run's calls are spent")
 		return w.finish(ctx, r, plan)
 	}
 	page, ok, err := w.store.CurrentPage(ctx, store.ScopeRepository, r.ProjectKey, r.Slug)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: repository page read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "repository page read failed, drain paused", logging.Err(err))
 		return errStop
 	}
 	if !ok {
-		w.log.InfoContext(ctx, at+" skipped: no repository description to draw it from")
+		w.log.InfoContext(ctx, "step skipped", "step", at, "reason", "no repository description to draw it from")
 		return w.finish(ctx, r, plan)
 	}
 	// The layout rides on the map's due: a page written before areas has a
@@ -2680,7 +2665,7 @@ func (w *Worker) repoMapStep(ctx context.Context, r *store.BaselineRun, plan run
 	// layout, is due once; after that only when the text changes, so an
 	// outline that leaves a statement out never costs a call per run.
 	if retry == nil && page.MapStands() {
-		w.log.InfoContext(ctx, at+" skipped: drawn from the description as it stands, the stored one kept")
+		w.log.InfoContext(ctx, "step skipped, the stored map kept", "step", at, "reason", "drawn from the description as it stands")
 		return w.finish(ctx, r, plan)
 	}
 	// The sentinel is no map: declined for an older text. Nor is a map
@@ -2701,7 +2686,7 @@ func (w *Worker) repoMapStep(ctx context.Context, r *store.BaselineRun, plan run
 		// A retry given up ends the step without a map, the description
 		// untouched.
 		r.Attempts = 0
-		w.log.WarnContext(ctx, at+" skipped: the call failed: "+res.Outcome.String()+", the stored one kept")
+		w.log.WarnContext(ctx, "step skipped, the stored map kept", "step", at, "reason", "the call failed", "outcome", res.Outcome)
 		return w.finish(ctx, r, plan)
 	}
 	w.arrangePage(ctx, at, &page, res.Outline)
@@ -2717,7 +2702,7 @@ func (w *Worker) repoMapStep(ctx context.Context, r *store.BaselineRun, plan run
 	if res.Map != nil {
 		repaired, dropped := baseline.RepairEdges(res.Map)
 		if len(dropped) > 0 {
-			w.log.InfoContext(ctx, at+": self or repeated edges taken out: "+strings.Join(dropped, ", "))
+			w.log.InfoContext(ctx, "self or repeated edges taken out", "step", at, "items", strings.Join(dropped, ", "))
 		}
 		draft = w.repoRuntimeOnly(ctx, at, repaired)
 		// Untagged, the filter cannot be trusted to have emptied it.
@@ -2736,24 +2721,24 @@ func (w *Worker) repoMapStep(ctx context.Context, r *store.BaselineRun, plan run
 			drawn, refused = baseline.CheckRepoMap(draft, baseline.MapCaps)
 		}
 		if refused != "" {
-			w.log.WarnContext(ctx, at+" refused ("+refused+")", slog.String("nodes", mapLabels(draft)))
+			w.log.WarnContext(ctx, "map refused", "step", at, "reason", refused, "labels", mapLabels(draft))
 		}
 	}
 	switch {
 	case emptied && tries >= 1+mapRetries:
-		w.log.InfoContext(ctx, at+": nothing of it runs in production, still, declined")
+		w.log.InfoContext(ctx, "map declined, still nothing of it runs in production", "step", at)
 		keep = diagram.Sentinel()
 	case drawn != nil && diagram.Equal(drawn, keep), res.Map == nil && keep != nil:
-		w.log.InfoContext(ctx, at+": no change")
+		w.log.InfoContext(ctx, "map unchanged", "step", at)
 	case drawn != nil:
 		keep = drawn
-		w.log.InfoContext(ctx, fmt.Sprintf("%s: drawn (%d nodes, %d edges)", at, len(drawn.Nodes), len(drawn.Edges)))
+		w.log.InfoContext(ctx, "map drawn", "step", at, "nodes", len(drawn.Nodes), "edges", len(drawn.Edges))
 	case res.Map == nil:
 		// None drawn, first or on a retry: nothing recorded.
-		w.log.InfoContext(ctx, at+": none drawn, asked again by the next run")
+		w.log.InfoContext(ctx, "no map drawn, asked again by the next run", "step", at)
 		return w.finish(ctx, r, plan)
 	case tries < 1+mapRetries && r.Calls < w.base.Limits.MaxCalls:
-		w.log.InfoContext(ctx, fmt.Sprintf("%s: asked again, %d of %d", at, tries, mapRetries))
+		w.log.InfoContext(ctx, "map asked again", "step", at, "attempt", tries, "max_attempts", mapRetries)
 		plan.RepoMap = &mapRetry{Draft: draft, Why: refused, Tries: tries}
 		if err := encodeInto(r, plan); err != nil {
 			return err
@@ -2762,10 +2747,10 @@ func (w *Worker) repoMapStep(ctx context.Context, r *store.BaselineRun, plan run
 	case keep != nil || tries < 1+mapRetries:
 		// A stored map stays; one refused before every try ran (no call
 		// left) is not declined: the next run asks again.
-		w.log.WarnContext(ctx, at+": still refused, the stored one kept")
+		w.log.WarnContext(ctx, "map still refused, the stored one kept", "step", at)
 		return w.finish(ctx, r, plan)
 	default:
-		w.log.WarnContext(ctx, at+": still refused, declined")
+		w.log.WarnContext(ctx, "map still refused, declined", "step", at)
 		keep = diagram.Sentinel()
 	}
 	prev := *r
@@ -2773,7 +2758,7 @@ func (w *Worker) repoMapStep(ctx context.Context, r *store.BaselineRun, plan run
 		return err
 	}
 	if _, err := w.base.Store.SetRepoMap(ctx, r.ProjectKey, r.Slug, keep, page.MapBasis(), *r); err != nil {
-		w.log.WarnContext(ctx, "baseline: repository map write failed", logging.Err(err))
+		w.log.WarnContext(ctx, "repository map write failed", logging.Err(err))
 		err = w.stepBusy(ctx, r, prev, repoMapName, err)
 		if err == nil || errors.Is(err, errStop) {
 			return err
@@ -2781,7 +2766,7 @@ func (w *Worker) repoMapStep(ctx context.Context, r *store.BaselineRun, plan run
 		// The attempts are spent, or the write fails for its content: the
 		// map is optional, the run ends done without it, the basis stale
 		// for the next run.
-		w.log.WarnContext(ctx, at+" skipped: "+err.Error()+", the stored one kept")
+		w.log.WarnContext(ctx, "step skipped, the stored map kept", "step", at, logging.Err(err))
 		return w.finish(ctx, r, plan)
 	}
 	w.stepWritten()
@@ -2795,13 +2780,13 @@ func (w *Worker) repoMapStep(ctx context.Context, r *store.BaselineRun, plan run
 func (w *Worker) applyOutline(ctx context.Context, at string, statements []store.Statement, outline []inference.OutlineArea) []store.Statement {
 	if outline == nil {
 		if !baseline.Arranged(statements) {
-			w.log.InfoContext(ctx, at+": no outline returned, statements without an area stay under none")
+			w.log.InfoContext(ctx, "no outline returned, statements without an area stay under none", "step", at)
 		}
 		return statements
 	}
 	arranged, bad := baseline.ApplyOutline(statements, outline)
 	if len(bad) > 0 {
-		w.log.WarnContext(ctx, at+": outline items left out", slog.Any("items", bad))
+		w.log.WarnContext(ctx, "outline items left out", "step", at, "items", strings.Join(bad, ", "))
 	}
 	return arranged
 }
@@ -2819,20 +2804,20 @@ func (w *Worker) arrangePage(ctx context.Context, at string, page *store.Page, o
 	}
 	arranged := w.applyOutline(ctx, at, page.Statements, outline)
 	if slices.EqualFunc(arranged, page.Statements, func(a, b store.Statement) bool { return a.ID == b.ID && a.Area == b.Area }) {
-		w.log.InfoContext(ctx, at+": page laid out as it stands")
+		w.log.InfoContext(ctx, "page laid out as it stands", "step", at)
 		return
 	}
 	ok, err := w.base.Store.ArrangePage(ctx, page.RevisionID, arranged)
 	if err != nil {
-		w.log.WarnContext(ctx, at+": layout write failed, the page kept as it was", logging.Err(err))
+		w.log.WarnContext(ctx, "layout write failed, the page kept as it was", "step", at, logging.Err(err))
 		return
 	}
 	if !ok {
-		w.log.InfoContext(ctx, at+": layout not written: the page has a newer revision, laid out by its next run")
+		w.log.InfoContext(ctx, "layout not written, the page has a newer revision, laid out by its next run", "step", at)
 		return
 	}
 	page.Statements = arranged
-	w.log.InfoContext(ctx, fmt.Sprintf("%s: page laid out in %s", at, plural(areaCount(arranged), "area")))
+	w.log.InfoContext(ctx, "page laid out", "step", at, "areas", areaCount(arranged))
 }
 
 // areaCount is how many areas a page's statements stand in.
@@ -2862,8 +2847,7 @@ func (w *Worker) markDone(ctx context.Context, r *store.BaselineRun, plan runPla
 	if r.Mode == store.RunFull && r.Trigger != store.TriggerDeparture {
 		r.ReadBytes = coverage(plan)
 	}
-	w.log.InfoContext(ctx, fmt.Sprintf("baseline: run done at %s: %d calls, %d bytes read, %d skipped",
-		gitrepo.ShortSHA(r.Commit), r.Calls, r.Bytes, r.Skipped))
+	w.log.InfoContext(ctx, "run done", "commit", gitrepo.ShortSHA(r.Commit), "calls", r.Calls, "read_bytes", r.Bytes, "skipped", r.Skipped)
 	return nil
 }
 

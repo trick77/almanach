@@ -8,6 +8,7 @@ import (
 	"github.com/trick77/almanach/internal/gitrepo"
 	"github.com/trick77/almanach/internal/imports"
 	"github.com/trick77/almanach/internal/store"
+	"github.com/trick77/ship/kit/logging"
 )
 
 // Beside the manifests the poller reads which packages inside the clone
@@ -23,7 +24,7 @@ func (p *Poller) importsDue(ctx context.Context, j store.SyncJob, head string) b
 	}
 	at, ok, err := m.Store.ImportsCommit(ctx, j.Repo.RepoID)
 	if err != nil {
-		p.Log.Warn("imports_check_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error())
+		p.Log.Warn("imports_check_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(err))
 		return false
 	}
 	return !ok || at != head
@@ -43,7 +44,7 @@ func (p *Poller) syncedImports(ctx context.Context, j store.SyncJob, head string
 	}
 	if err != nil {
 		if ctx.Err() == nil {
-			p.Log.Warn("imports_read_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error())
+			p.Log.Warn("imports_read_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(err))
 		}
 		return imports.Read{}, false
 	}
@@ -88,7 +89,7 @@ func (p *Poller) saveImports(ctx context.Context, j store.SyncJob, head string, 
 	switch {
 	case errors.Is(err, store.ErrNoRepo):
 	case err != nil:
-		p.Log.Warn("imports_save_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error())
+		p.Log.Warn("imports_save_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(err))
 	default:
 		p.Log.Info("imports_read", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "head", gitrepo.ShortSHA(head),
 			"units", len(read.Units), "edges", len(read.Edges))

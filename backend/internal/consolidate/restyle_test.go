@@ -271,7 +271,7 @@ func TestRestyle_UnchangedEditsLogged(t *testing.T) {
 	if len(x.st.revisions) != 0 || x.st.arranges != 1 || x.repoPage().Statements[1].Area != "Kern" {
 		t.Fatalf("revisions %d, layouts %d, page %+v: want the layout in place", len(x.st.revisions), x.st.arranges, x.repoPage().Statements)
 	}
-	if !strings.Contains(logs.String(), "1 statement returned without a change of kind, name or text") {
+	if !strings.Contains(logs.String(), `msg="statements returned without a change of kind, name or text" step=restyle statements=1`) {
 		t.Errorf("log lacks the unchanged count:\n%s", logs.String())
 	}
 }
@@ -317,7 +317,7 @@ func TestRestyle_FailedCallFailsTheRun(t *testing.T) {
 		t.Fatalf("run = %+v, want failed", r)
 	}
 	// The page beside the failure: what the answer is held against.
-	if n := len(x.repoPage().Statements); !strings.Contains(logs.String(), fmt.Sprintf("the call failed on a page of %d statements (0 flows)", n)) {
+	if n := len(x.repoPage().Statements); !strings.Contains(logs.String(), fmt.Sprintf(`msg="restyle call failed on this page" step=restyle statements=%d flows=0 `, n)) {
 		t.Errorf("log lacks the page's size:\n%s", logs.String())
 	}
 	// A gateway's failure says nothing of the page.
@@ -326,7 +326,7 @@ func TestRestyle_FailedCallFailsTheRun(t *testing.T) {
 	y.w.log = slog.New(slog.NewTextHandler(&logs, nil))
 	y.models.restyles = []inference.RestyleResult{{Call: inference.Call{Outcome: inference.OutcomeError, Err: errors.New("bad request")}}}
 	y.w.drain(context.Background())
-	if strings.Contains(logs.String(), "the call failed on a page") {
+	if strings.Contains(logs.String(), "restyle call failed on this page") {
 		t.Errorf("page logged for a gateway failure:\n%s", logs.String())
 	}
 	if x.st.repoEpoch != 0 || len(x.st.revisions) != 0 {

@@ -16,6 +16,7 @@ import (
 	"github.com/trick77/almanach/internal/markup"
 	"github.com/trick77/almanach/internal/messaging"
 	"github.com/trick77/almanach/internal/store"
+	"github.com/trick77/ship/kit/logging"
 )
 
 // The variants: what planned a run's full runs.
@@ -282,7 +283,7 @@ func score(ctx context.Context, p Project, res ProjectResult, j *judge, log *slo
 				}
 				if err != nil {
 					rep.JudgeError = err.Error()
-					log.Warn("eval: judge failed", "repo", r.Slug, "err", err.Error())
+					log.Warn("judge failed", "area", "evaluate", "repo", r.Slug, logging.Err(err))
 				}
 				rep.Answers = ans
 				rep.Coverage = coverage(ans, len(l.Questions))

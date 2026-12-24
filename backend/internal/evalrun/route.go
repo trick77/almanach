@@ -13,6 +13,7 @@ import (
 	"github.com/trick77/almanach/internal/baseline"
 	"github.com/trick77/almanach/internal/consolidate"
 	"github.com/trick77/almanach/internal/inference"
+	"github.com/trick77/ship/kit/logging"
 )
 
 // RouteReport is a router dry run: stages 0 and 1 of the filter stage over
@@ -148,7 +149,7 @@ func routeRepo(ctx context.Context, p Project, r Repo, out string, e *env, opt O
 	// The listing is for a human reading the picks: a failed write is
 	// logged, the route's outcome stays the call's.
 	if err := os.WriteFile(filepath.Join(out, "listing.txt"), []byte(dry.Listing), 0o600); err != nil {
-		opt.Log.Warn("the router's listing not written", "repo", r.Slug, "err", err)
+		opt.Log.Warn("the router's listing not written", "area", "evaluate", "repo", r.Slug, logging.Err(err))
 	}
 	return routeReport(rr, dry, r.Labels)
 }

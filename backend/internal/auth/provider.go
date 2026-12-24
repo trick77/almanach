@@ -118,15 +118,14 @@ func (p *Provider) Run(ctx context.Context) {
 		err := p.Discover(ctx)
 		switch {
 		case err == nil:
-			p.log.Info("OIDC: OK", "issuer", p.cfg.Issuer, "attempt", attempt)
+			p.log.Info("OIDC provider ready", "issuer", p.cfg.Issuer, "attempt", attempt)
 			return
 		case errors.Is(err, ErrMisconfigured):
-			p.log.Error("OIDC: provider disagrees with the configuration, sign-in disabled until restart", "issuer", p.cfg.Issuer,
-				logging.Err(err))
+			p.log.Error("OIDC provider disagrees with the configuration, sign-in disabled until restart", "issuer", p.cfg.Issuer, logging.Err(err))
 			return
 		}
-		p.log.Warn("OIDC: provider discovery failed, sign-in unavailable until it answers", "issuer", p.cfg.Issuer,
-			"attempt", attempt, "retry_in", wait.String(), logging.Err(err))
+		p.log.Warn("OIDC provider discovery failed, sign-in unavailable until it answers", "issuer", p.cfg.Issuer, "attempt", attempt, "retry_in", wait,
+			logging.Err(err))
 		select {
 		case <-ctx.Done():
 			return

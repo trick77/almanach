@@ -22,6 +22,7 @@ import (
 	"github.com/trick77/almanach/internal/messaging"
 	"github.com/trick77/almanach/internal/redact"
 	"github.com/trick77/almanach/internal/store"
+	"github.com/trick77/ship/kit/logging"
 )
 
 // Options is one eval run.
@@ -85,7 +86,7 @@ func setup(ctx context.Context, opt Options) (*env, error) {
 	}
 	if opt.Router != nil {
 		if app.Baseline.Router != *opt.Router {
-			opt.Log.Warn("evaluate: -router overrides BACKEND_BASELINE_ROUTER", "router", *opt.Router)
+			opt.Log.Warn("-router overrides BACKEND_BASELINE_ROUTER", "area", "evaluate", "router", *opt.Router)
 		}
 		app.Baseline.Router = *opt.Router
 	}
@@ -97,7 +98,7 @@ func setup(ctx context.Context, opt Options) (*env, error) {
 	if warning, err := llm.Startup(ctx); err != nil {
 		return nil, err
 	} else if warning != "" {
-		opt.Log.Warn("eval: " + warning)
+		opt.Log.Warn("model startup check warned", "area", "evaluate", "reason", warning)
 	}
 	return &env{projects: projects, gitBin: gitBin, app: app, llm: llm}, nil
 }
@@ -157,7 +158,7 @@ func Run(ctx context.Context, opt Options) (*Report, error) {
 			defer wg.Done()
 			res, err := runProject(pctx, u.p, u.dir, gitBin, app, llm, opt.Log)
 			if err != nil {
-				opt.Log.Error("eval: run failed", "project", u.p.Key, "err", err.Error())
+				opt.Log.Error("run failed", "area", "evaluate", "project", u.p.Key, logging.Err(err))
 			}
 			mu.Lock()
 			defer mu.Unlock()
@@ -279,7 +280,7 @@ func prepare(ctx context.Context, p Project, out, gitBin string, log *slog.Logge
 			return fail(fmt.Errorf("clone %s: %w", r.Slug, err))
 		}
 		if err := pr.poller.ReadManifestsNow(ctx, p.Key, r.Slug, head); err != nil {
-			log.Warn("eval: manifests", "project", p.Key, "repo", r.Slug, "err", err.Error())
+			log.Warn("manifests read failed", "area", "evaluate", "project", p.Key, "repo", r.Slug, logging.Err(err))
 		}
 		pr.heads[r.Slug] = head
 	}

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -123,13 +124,19 @@ func TestCostFromReasoning(t *testing.T) {
 	if got := c.costFrom(noTotal); got.ReasoningTokens != nil {
 		t.Errorf("costFrom without an output total: ReasoningTokens = %v, want nil", *got.ReasoningTokens)
 	}
-	if line := c.costFrom(res).LogLine(); !strings.Contains(line, "out=900 reasoning=700 ") {
-		t.Errorf("LogLine = %q", line)
+	// The log's pairs: money on the integer, and what was not reported left
+	// out, a free call's zero price kept.
+	cost := c.costFrom(res)
+	cost.CallID, cost.NanoUSD = "abc", nil
+	unpriced := []any{"model", "m", "call_id", "abc", "in_tokens", int64(0), "cached_tokens", int64(0), "out_tokens", int64(900),
+		"reasoning_tokens", int64(700)}
+	if got := cost.LogAttrs(); !reflect.DeepEqual(got, unpriced) {
+		t.Errorf("LogAttrs = %v, want %v", got, unpriced)
 	}
-	// Money on the integer, half up, as the costs page prints it.
-	for nano, want := range map[int64]string{1_234_567_500: "$1.235", 999_500_000: "$1.000", 1_500_000: "$0.002", 0: "$0.000"} {
-		if line := (CallCost{NanoUSD: &nano}).LogLine(); !strings.Contains(line, " cost="+want+" ") {
-			t.Errorf("LogLine(%d) = %q, want cost=%s", nano, line, want)
+	for _, nano := range []int64{1_234_567_500, 0} {
+		cost.NanoUSD = &nano
+		if got, want := cost.LogAttrs(), append(slices.Clone(unpriced), "cost_nano_usd", nano); !reflect.DeepEqual(got, want) {
+			t.Errorf("LogAttrs = %v, want %v", got, want)
 		}
 	}
 }
