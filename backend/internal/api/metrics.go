@@ -93,7 +93,7 @@ func (d Deps) metrics(w http.ResponseWriter, r *http.Request) {
 		if _, sent := httpx.Bearer(r); sent && m != nil && m.logRefusal(time.Now()) {
 			// Its access line is routine (scrapes every few seconds): the
 			// refusal is logged here, with who sent it, once a minute.
-			d.Log.WarnContext(r.Context(), "a bearer was refused", "area", "metrics", "ip", httpx.ClientIP(r, 0))
+			d.Log.WarnContext(r.Context(), "metrics token refused", "area", "metrics", "ip", httpx.ClientIP(r, 0))
 		}
 		http.NotFound(w, r)
 		return

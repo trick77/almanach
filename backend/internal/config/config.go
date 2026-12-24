@@ -298,7 +298,7 @@ func Load(lookup func(string) string) (*App, error) {
 	// kit's Bearer reads no token with a space or a tab in it: one would
 	// pass here and never open /metrics.
 	if strings.ContainsAny(app.MetricsToken, " \t") {
-		r.Fail("BACKEND_METRICS_TOKEN: want no space or tab, a bearer cannot carry one")
+		r.Fail("BACKEND_METRICS_TOKEN: want no space or tab, an Authorization header cannot carry one")
 	}
 	// Money is an integer of nano-USD, never a float (AGENTS.md): the
 	// variable is a decimal string, read by hand.
