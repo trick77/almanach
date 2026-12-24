@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"slices"
 	"strings"
 
@@ -69,7 +68,7 @@ type restyleAnswer struct {
 func (w *Worker) startRestyle(ctx context.Context, r *store.BaselineRun) error {
 	now := w.now().UTC()
 	r.StartedAt, r.State, r.Error, r.Step = &now, store.RunProject, "", store.RestyleRepoStep
-	w.log.InfoContext(ctx, fmt.Sprintf("baseline: restyle run started (epoch %d)", r.Epoch))
+	w.log.InfoContext(ctx, "restyle run started", "epoch", r.Epoch)
 	return w.save(ctx, *r)
 }
 
@@ -86,12 +85,12 @@ func (w *Worker) restyleStep(ctx context.Context, r *store.BaselineRun, plan run
 		st, err = w.base.Store.RestyleDue(ctx, r.ProjectKey, r.Slug, epochs)
 	}
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: restyle state read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "restyle state read failed, drain paused", logging.Err(err))
 		return errStop
 	}
 	if !plan.Restyle.Repo {
 		if !st.RepoDue {
-			w.log.InfoContext(ctx, "baseline: restyle: the repository page is not due")
+			w.log.InfoContext(ctx, "restyle of the repository page is not due")
 			plan.Restyle.Repo, r.Step = true, store.RestyleProjectStep
 			if err := encodeInto(r, plan); err != nil {
 				return err
@@ -118,15 +117,15 @@ func (w *Worker) restyleMap(ctx context.Context, r *store.BaselineRun, plan runP
 // and written with the page's epoch and the run's progress. A page not
 // written yet has nothing to restyle and is at the epoch.
 func (w *Worker) restyleRepo(ctx context.Context, r *store.BaselineRun, plan runPlan) error {
-	at := "baseline: restyle"
+	at := "restyle"
 	page, ok, err := w.store.CurrentPage(ctx, store.ScopeRepository, r.ProjectKey, r.Slug)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: repository page read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "repository page read failed, drain paused", logging.Err(err))
 		return errStop
 	}
 	var out store.Restyled
 	if !ok {
-		w.log.InfoContext(ctx, at+": no repository page yet, nothing to restyle")
+		w.log.InfoContext(ctx, "no repository page yet, nothing to restyle", "step", at)
 	} else {
 		parts, sized := restyleCut(page, w.base.Describer.RestyleLimits().PartChars)
 		if parts != nil {
@@ -166,7 +165,7 @@ func (w *Worker) restyleRepo(ctx context.Context, r *store.BaselineRun, plan run
 // before the tags as none, drawn by the next project step), none for a
 // collection.
 func (w *Worker) restyleProject(ctx context.Context, r *store.BaselineRun, plan runPlan) error {
-	at := "baseline: restyle " + projectLabel
+	at := "restyle " + projectLabel
 	page, err := w.projectPage(ctx, r.ProjectKey)
 	if err != nil {
 		return err
@@ -174,7 +173,7 @@ func (w *Worker) restyleProject(ctx context.Context, r *store.BaselineRun, plan 
 	if r.Calls >= w.base.Limits.MaxCalls {
 		// The run's calls spent by the repository's page: still due, the
 		// next restyle of one of its repositories takes it, with a call.
-		w.log.WarnContext(ctx, at+" skipped: the run's calls are spent, still due")
+		w.log.WarnContext(ctx, "step skipped, still due", "step", at, "reason", "the run's calls are spent")
 		return w.restyleMap(ctx, r, plan)
 	}
 	sized := len(describePage(page, restyleSized))
@@ -236,8 +235,8 @@ func (w *Worker) logRestyledPage(ctx context.Context, at string, page store.Page
 			flows++
 		}
 	}
-	w.log.WarnContext(ctx, fmt.Sprintf("%s: the call failed on a page of %s (%s), %d chars of prose, %d chars as sized",
-		at, plural(len(page.Statements), "statement"), plural(flows, "flow"), prose(page.Summary, page.Statements), sized))
+	w.log.WarnContext(ctx, "restyle call failed on this page", "step", at, "statements", len(page.Statements), "flows", flows,
+		"chars", prose(page.Summary, page.Statements), "sized_chars", sized)
 }
 
 // writeRestyle writes a restyle step with the run's progress and the page's
@@ -254,12 +253,12 @@ func (w *Worker) writeRestyle(ctx context.Context, r *store.BaselineRun, plan ru
 	}
 	n, ok, err := w.base.Store.ApplyRestyle(ctx, *r, scope, epoch, out)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: restyle write failed", logging.Err(err))
+		w.log.WarnContext(ctx, "restyle write failed", logging.Err(err))
 		return w.stepBusy(ctx, r, prev, "restyle", err)
 	}
 	w.stepWritten()
 	if ok && n > 0 {
-		w.log.InfoContext(ctx, fmt.Sprintf("baseline: restyle: %s description revision %d (%d statements)", scope, n, len(out.Revision.Statements)))
+		w.log.InfoContext(ctx, "description restyled", "step", scope, "revision", n, "statements", len(out.Revision.Statements))
 	}
 	return nil
 }
@@ -302,7 +301,7 @@ func (w *Worker) restyled(ctx context.Context, at string, r store.BaselineRun, s
 	// interface moved out before the rest goes).
 	added, sources, leftOut, kept := splitOff(stored, patch.Added, validFor(scope))
 	if len(leftOut) > 0 {
-		w.log.WarnContext(ctx, at+": new statement left out, what it came from kept as stored", slog.Any("statements", leftOut))
+		w.log.WarnContext(ctx, "new statement left out, what it came from kept as stored", "step", at, "items", strings.Join(leftOut, ", "))
 	}
 	patch.Added = added
 	if kept["summary"] {
@@ -342,7 +341,7 @@ func (w *Worker) restyled(ctx context.Context, at string, r store.BaselineRun, s
 	// before, so no file check of ApplyPatch has anything to judge.
 	applied := baseline.ApplyPatch(page.Statements, patch, func(string) bool { return true }, validFor(scope))
 	if len(applied.BadEdits) > 0 {
-		w.log.WarnContext(ctx, fmt.Sprintf("%s: edit left out: %s", at, strings.Join(applied.BadEdits, ", ")))
+		w.log.WarnContext(ctx, "edit left out", "step", at, "items", strings.Join(applied.BadEdits, ", "))
 	}
 	// An edit left out leaves its statement as stored: no unchanged echo.
 	for _, bad := range applied.BadEdits {
@@ -351,11 +350,11 @@ func (w *Worker) restyled(ctx context.Context, at string, r store.BaselineRun, s
 		}
 	}
 	if len(applied.BadNew) > 0 {
-		w.log.WarnContext(ctx, fmt.Sprintf("%s: new statement left out: %s", at, strings.Join(applied.BadNew, ", ")))
+		w.log.WarnContext(ctx, "new statement left out", "step", at, "items", strings.Join(applied.BadNew, ", "))
 	}
 	next, err := w.store.NextStatementID(ctx, scope, r.ProjectKey, slugOf(scope, r.Slug))
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: statement id read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "statement id read failed, drain paused", logging.Err(err))
 		return store.Restyled{}, errStop
 	}
 	statements, parts, reason := attach(scope, page.Statements, applied.Statements, only(store.Source{Kind: store.FromBaseline, Commit: r.Commit, Repo: r.Slug}), next, limitsOf(w.limits))
@@ -386,7 +385,7 @@ func (w *Worker) restyled(ctx context.Context, at string, r store.BaselineRun, s
 	// one returned exactly as stored, for its area alone or nothing, is answer
 	// the call paid for and a big page cannot afford.
 	if unchanged > 0 {
-		w.log.InfoContext(ctx, fmt.Sprintf("%s: %s returned without a change of kind, name or text", at, plural(unchanged, "statement")))
+		w.log.InfoContext(ctx, "statements returned without a change of kind, name or text", "step", at, "statements", unchanged)
 	}
 	// An area goes by the outline alone (prompts.RestyleEdits), which may be
 	// null only when every statement has one: none for a page that lacks
@@ -407,10 +406,10 @@ func (w *Worker) restyled(ctx context.Context, at string, r store.BaselineRun, s
 			out.JudgeID, out.Shape = stored.RevisionID, shape
 		}
 		if slices.EqualFunc(statements, stored.Statements, func(a, b store.Statement) bool { return a.ID == b.ID && a.Area == b.Area }) {
-			w.log.InfoContext(ctx, at+": page stands as the rules want it, no revision")
+			w.log.InfoContext(ctx, "page stands as the rules want it, no revision", "step", at)
 			return out, nil
 		}
-		w.log.InfoContext(ctx, fmt.Sprintf("%s: page laid out in %s, no revision", at, plural(areaCount(statements), "area")))
+		w.log.InfoContext(ctx, "page laid out, no revision", "step", at, "areas", areaCount(statements))
 		out.ArrangeID, out.Arranged = stored.RevisionID, statements
 		return out, nil
 	}
@@ -425,7 +424,7 @@ func (w *Worker) restyled(ctx context.Context, at string, r store.BaselineRun, s
 		rev.Map, rev.Shape = stored.Map, shape
 	}
 	grown, n := growth(stored, summary, statements)
-	w.log.InfoContext(ctx, fmt.Sprintf("%s: %d chars of prose more; %s split off", at, grown, plural(n, "statement")))
+	w.log.InfoContext(ctx, "page restyled", "step", at, "grown_chars", grown, "split_off", n)
 	return store.Restyled{Revision: rev}, nil
 }
 
@@ -675,22 +674,22 @@ func restylePrompt(r store.BaselineRun, page store.Page, parts []restylePiece, i
 // newest failed try paid for (store.FailedRestylePlan), so a part that
 // failed is asked again, never those before it.
 func (w *Worker) restylePart(ctx context.Context, r *store.BaselineRun, plan runPlan, page store.Page, parts []restylePiece) error {
-	at := "baseline: restyle"
+	at := "restyle"
 	cut := cutIDs(parts)
 	done := plan.Restyle.Parts
 	if done == nil {
 		done = w.failedParts(ctx, r)
 	}
 	if done != nil && (done.Revision != page.RevisionID || !slices.EqualFunc(done.Cut, cut, slices.Equal)) {
-		w.log.InfoContext(ctx, fmt.Sprintf("%s: the answers kept were asked for revision %d's %s, the page is revision %d in %s: its parts start over",
-			at, done.Revision, plural(len(done.Cut), "part"), page.RevisionID, plural(len(cut), "part")))
+		w.log.InfoContext(ctx, "answers kept were asked for another cut of the page, its parts start over", "step", at, "kept_revision_id", done.Revision,
+			"kept_parts", len(done.Cut), "revision_id", page.RevisionID, "parts", len(cut))
 		done = nil
 	}
 	carried := false
 	if done == nil {
 		done = &restyleParts{Revision: page.RevisionID, Cut: cut}
 	} else if plan.Restyle.Parts == nil && len(done.Answers) > 0 {
-		w.log.InfoContext(ctx, fmt.Sprintf("%s: %s of %d taken from the failed try", at, plural(len(done.Answers), "part"), len(parts)))
+		w.log.InfoContext(ctx, "parts taken from the failed try", "step", at, "taken_parts", len(done.Answers), "parts", len(parts))
 		carried = true
 	}
 	plan.Restyle.Parts = done
@@ -715,7 +714,7 @@ func (w *Worker) restylePart(ctx context.Context, r *store.BaselineRun, plan run
 			return fmt.Errorf("the run's calls are spent after %d of %s, the next try goes on", i, plural(len(parts), "part"))
 		}
 		prompt, chars := restylePrompt(*r, page, parts, i, w.limits)
-		w.log.InfoContext(ctx, fmt.Sprintf("%s: %s, %d chars as sized", at, label, chars))
+		w.log.InfoContext(ctx, "restyle part asked", "step", at, "part", i+1, "parts", len(parts), "sized_chars", chars)
 		res := w.base.Describer.Restyle(ctx, prompt, chars, false)
 		okCall, err := w.call(ctx, r, store.PurposeRestyle, res.Call)
 		if err != nil {
@@ -770,7 +769,7 @@ func (p restylePiece) page(whole store.Page) store.Page {
 func (w *Worker) failedParts(ctx context.Context, r *store.BaselineRun) *restyleParts {
 	raw, err := w.base.Store.FailedRestylePlan(ctx, r.ProjectKey, r.Slug, r.Epoch)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: restyle: the failed try's parts not read, asked again", logging.Err(err))
+		w.log.WarnContext(ctx, "the failed restyle's parts not read, asked again", logging.Err(err))
 		return nil
 	}
 	if raw == nil {
@@ -864,7 +863,7 @@ func (w *Worker) mergeParts(ctx context.Context, at string, parts []restylePiece
 		}
 	}
 	if len(foreign) > 0 {
-		w.log.WarnContext(ctx, at+": another part's left out: "+strings.Join(foreign, ", "))
+		w.log.WarnContext(ctx, "another part's items left out", "step", at, "items", strings.Join(foreign, ", "))
 	}
 	return out, nil
 }

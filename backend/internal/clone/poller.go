@@ -30,6 +30,7 @@ import (
 	"github.com/trick77/almanach/internal/secret"
 	"github.com/trick77/almanach/internal/store"
 	"github.com/trick77/almanach/internal/urlorigin"
+	"github.com/trick77/ship/kit/logging"
 )
 
 // FirstDelay is the wait before the first cycle: short, so a fresh
@@ -332,7 +333,7 @@ func (p *Poller) Stop() {
 
 func (p *Poller) run(ctx context.Context) {
 	delay := jittered(p.FirstDelay)
-	p.Log.Info("sync scheduled", "first_cycle_in", delay.Round(time.Second).String(), "interval", p.Interval.String())
+	p.Log.Info("sync scheduled", "first_cycle_in", delay.Round(time.Second), "interval", p.Interval)
 	for {
 		p.setCycle(func(c *CycleStatus) {
 			c.NextAt = nil
@@ -346,7 +347,7 @@ func (p *Poller) run(ctx context.Context) {
 		}
 		p.heartbeat()
 		if err := p.CycleOnce(ctx); err != nil && ctx.Err() == nil {
-			p.Log.Error("sync cycle failed", "err", err.Error())
+			p.Log.Error("sync cycle failed", logging.Err(err))
 		}
 		delay = jittered(p.Interval)
 	}
@@ -483,9 +484,9 @@ func (p *Poller) CycleOnce(ctx context.Context) error {
 			continue
 		case err != nil:
 			failed++
-			p.Log.Warn("repo_sync_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "took", took(repoStart), "err", err.Error())
+			p.Log.Warn("repo_sync_failed", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "took", took(repoStart), logging.Err(err))
 			if markErr := p.Store.MarkRepoFailed(ctx, j.Source.ProjectKey, j.Repo.Slug, err.Error()); markErr != nil {
-				p.Log.Error("recording the failure failed too", "repo", j.Repo.Slug, "err", markErr.Error())
+				p.Log.Error("recording the failure failed too", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, logging.Err(markErr))
 			}
 			continue
 		case moved:
@@ -525,7 +526,7 @@ func (p *Poller) guarded(j store.SyncJob, fn func()) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panicked: %v", r)
-			p.Log.Error("repo_panicked", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "err", err.Error(), "stack", string(debug.Stack()))
+			p.Log.Error("repo_panicked", "project", j.Source.ProjectKey, "repo", j.Repo.Slug, "panic", r, "stack", string(debug.Stack()))
 		}
 	}()
 	fn()
@@ -702,11 +703,11 @@ func (p *Poller) queued(ctx context.Context, err error, key, slug string, id int
 		// nothing to queue.
 		return
 	case err != nil:
-		p.Log.Warn("baseline_queue_failed", "project", key, "repo", slug, "err", err.Error())
+		p.Log.Warn("baseline_queue_failed", "project", key, "repo", slug, logging.Err(err))
 		return
 	}
 	if err := p.Store.SetRunReason(ctx, id, why); err != nil {
-		p.Log.Warn("baseline_reason_failed", "project", key, "repo", slug, "run_id", id, "err", err.Error())
+		p.Log.Warn("baseline_reason_failed", "project", key, "repo", slug, "run_id", id, logging.Err(err))
 	}
 	p.Log.Info("baseline_queued", "project", key, "repo", slug, "run_id", id, "mode", mode, "trigger", trigger, "reason", why.Kind,
 		"head", gitrepo.ShortSHA(head))
@@ -804,7 +805,7 @@ const maxRetries = 3
 
 func (p *Poller) logRunCheck(err error, key, slug string) {
 	if err != nil {
-		p.Log.Warn("baseline_check_failed", "project", key, "repo", slug, "err", err.Error())
+		p.Log.Warn("baseline_check_failed", "project", key, "repo", slug, logging.Err(err))
 	}
 }
 
@@ -845,10 +846,10 @@ func (p *Poller) list(ctx context.Context, s store.ProjectSource) {
 			return
 		}
 		errText = err.Error()
-		p.Log.Warn("source_listing_failed", "project", s.ProjectKey, "err", errText)
+		p.Log.Warn("source_listing_failed", "project", s.ProjectKey, logging.Err(err))
 	}
 	if markErr := p.Store.MarkSourceListed(ctx, s.ProjectKey, errText, applied); markErr != nil {
-		p.Log.Error("recording the listing failed", "project", s.ProjectKey, "err", markErr.Error())
+		p.Log.Error("recording the listing failed", "project", s.ProjectKey, logging.Err(markErr))
 	}
 }
 
@@ -985,12 +986,5 @@ func jittered(d time.Duration) time.Duration {
 	return d + time.Duration(rand.Int64N(int64(d)/10+1)) //nolint:gosec // schedule jitter, not a secret
 }
 
-// took renders a duration as a string: the JSON handler would print a
-// Duration as nanoseconds.
-func took(start time.Time) string {
-	d := time.Since(start)
-	if d < time.Second {
-		return d.Round(time.Millisecond).String()
-	}
-	return d.Round(100 * time.Millisecond).String()
-}
+// took is the time since start, to the millisecond, for a log line.
+func took(start time.Time) time.Duration { return time.Since(start).Round(time.Millisecond) }

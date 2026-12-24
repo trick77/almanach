@@ -117,7 +117,7 @@ func TestMetricsAccess(t *testing.T) {
 		}
 	}
 	// Two refusals within a minute: one Warn.
-	if got := strings.Count(buf.String(), `msg="metrics: a bearer was refused" ip=10.0.0.9`); got != 1 {
+	if got := strings.Count(buf.String(), `msg="a bearer was refused" area=metrics ip=10.0.0.9`); got != 1 {
 		t.Errorf("refusal Warns = %d, want 1: %s", got, buf.String())
 	}
 	if m.logRefusal(time.Now()) || !m.logRefusal(time.Now().Add(refusedEvery)) {

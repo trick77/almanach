@@ -979,7 +979,7 @@ func TestRun_StageZeroLogged(t *testing.T) {
 	x.models.project = inference.DescriptionResult{Call: called}
 	x.w.drain(context.Background())
 	out := logs.String()
-	if !strings.Contains(out, "baseline: stage 0: ") || !strings.Contains(out, "stage 0 without churn") {
+	if !strings.Contains(out, `msg="stage 0 built" files=3 `) || !strings.Contains(out, "stage 0 without churn") {
 		t.Errorf("log lacks stage 0:\n%s", out)
 	}
 	if r := x.run(); r.State == store.RunFailed || r.Calls < 1 {
@@ -1024,8 +1024,8 @@ func TestRun_StepGrowthLogged(t *testing.T) {
 	// of 26, s1 returned as stored.
 	out := logs.String()
 	for _, want := range []string{
-		"the overview: page grew by 7 chars of prose; 0 new statements; 0 returned unchanged",
-		"Anmeldung: page grew by 37 chars of prose; 1 new statement; 1 returned unchanged",
+		`msg="page grew" step=overview grown_chars=7 new_statements=0 returned_unchanged=0`,
+		`msg="page grew" step=Anmeldung grown_chars=37 new_statements=1 returned_unchanged=1`,
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("log lacks %q:\n%s", want, out)
@@ -1258,7 +1258,7 @@ func TestRun_SkipsAndNoCeiling(t *testing.T) {
 	if page := x.st.pages[pageKey(store.ScopeRepository, "tools", "svc")]; len(page.Statements) != 51 || page.Statements[50].Name != "Kurz" {
 		t.Errorf("page has %d statements, want B's 50 of 2000 runes and C's one", len(page.Statements))
 	}
-	if out := logs.String(); !strings.Contains(out, `B: page grew by`) {
+	if out := logs.String(); !strings.Contains(out, `msg="page grew" step=B `) {
 		t.Errorf("log for B:\n%s", out)
 	}
 }
@@ -2027,35 +2027,35 @@ func TestRun_RepoMapStep(t *testing.T) {
 		want    *diagram.Diagram
 		wantLog string
 	}{
-		"new map":        {16, true, false, stored, inference.RepoMapResult{Call: called, Map: drawnRepoMap()}, true, true, drawnRepoMap(), "repository map: drawn"},
-		"null keeps":     {16, true, false, stored, inference.RepoMapResult{Call: called}, true, true, stored, "repository map: no change"},
-		"same map":       {16, true, false, stored, inference.RepoMapResult{Call: called, Map: stored}, true, true, stored, "repository map: no change"},
+		"new map":        {16, true, false, stored, inference.RepoMapResult{Call: called, Map: drawnRepoMap()}, true, true, drawnRepoMap(), `msg="map drawn" step="repository map" `},
+		"null keeps":     {16, true, false, stored, inference.RepoMapResult{Call: called}, true, true, stored, `msg="map unchanged" step="repository map"`},
+		"same map":       {16, true, false, stored, inference.RepoMapResult{Call: called, Map: stored}, true, true, stored, `msg="map unchanged" step="repository map"`},
 		"refused":        {16, true, false, stored, inference.RepoMapResult{Call: called, Map: broken}, true, false, stored, "still refused, the stored one kept"},
-		"call failed":    {16, true, false, stored, inference.RepoMapResult{Call: inference.Call{Outcome: inference.OutcomeUnparseable}}, true, false, stored, "skipped: the call failed"},
-		"calls spent":    {3, true, false, stored, inference.RepoMapResult{Call: called, Map: drawnRepoMap()}, false, false, stored, "skipped: the run's calls are spent"},
+		"call failed":    {16, true, false, stored, inference.RepoMapResult{Call: inference.Call{Outcome: inference.OutcomeUnparseable}}, true, false, stored, `msg="step skipped, the stored map kept" step="repository map" reason="the call failed" outcome=unparseable`},
+		"calls spent":    {3, true, false, stored, inference.RepoMapResult{Call: called, Map: drawnRepoMap()}, false, false, stored, `msg="step skipped, the stored map kept" step="repository map" reason="the run's calls are spent"`},
 		"no description": {16, false, false, nil, inference.RepoMapResult{Call: called, Map: drawnRepoMap()}, false, false, nil, "no repository description"},
 		// Drawn from the text as it stands: no call. Missing: drawn.
 		"stands":     {16, true, true, stored, inference.RepoMapResult{Call: called, Map: drawnRepoMap()}, false, false, stored, "drawn from the description as it stands"},
-		"no map yet": {16, true, false, nil, inference.RepoMapResult{Call: called, Map: drawnRepoMap()}, true, true, drawnRepoMap(), "repository map: drawn"},
+		"no map yet": {16, true, false, nil, inference.RepoMapResult{Call: called, Map: drawnRepoMap()}, true, true, drawnRepoMap(), `msg="map drawn" step="repository map" `},
 		// None drawn for a page without a map records nothing: the next
 		// run asks again (recorded once, a map then never came).
-		"none, no map":   {16, true, false, nil, inference.RepoMapResult{Call: called}, true, false, nil, "none drawn, asked again by the next run"},
+		"none, no map":   {16, true, false, nil, inference.RepoMapResult{Call: called}, true, false, nil, "no map drawn, asked again by the next run"},
 		"declined holds": {16, true, true, nil, inference.RepoMapResult{Call: called, Map: drawnRepoMap()}, false, false, nil, "drawn from the description as it stands"},
-		"stale on null":  {16, true, false, stored, inference.RepoMapResult{Call: called}, true, true, stored, "no change"},
+		"stale on null":  {16, true, false, stored, inference.RepoMapResult{Call: called}, true, true, stored, "map unchanged"},
 		// Build and CI are no part of it (user, 2026-11-02): left out. A map
 		// of nothing else is refused and asked again, so one slip never costs
 		// a map; still nothing on the last try, it is declined, a stored map
 		// too.
-		"CI left out":          {16, true, false, stored, inference.RepoMapResult{Call: called, Map: withCI}, true, true, drawnRepoMap(), "not run in production, left out: Jenkins-Job → Pipeline (build)"},
-		"nothing runs":         {16, true, false, nil, inference.RepoMapResult{Call: called, Map: ciOnly}, true, true, diagram.Sentinel(), "nothing of it runs in production, still, declined"},
+		"CI left out":          {16, true, false, stored, inference.RepoMapResult{Call: called, Map: withCI}, true, true, drawnRepoMap(), `msg="not run in production, left out" step="repository map" items="Jenkins-Job → Pipeline (build)`},
+		"nothing runs":         {16, true, false, nil, inference.RepoMapResult{Call: called, Map: ciOnly}, true, true, diagram.Sentinel(), "map declined, still nothing of it runs in production"},
 		"nothing runs, stored": {16, true, false, stored, inference.RepoMapResult{Call: called, Map: ciOnly}, true, true, diagram.Sentinel(), "by your tags nothing of the repository runs"},
 		// TRANSITIONAL(untagged-map): Remove when every stored map carries tags.
 		// A map stored before the tags never stands and is never carried: the
 		// same drawing tagged is written; null records nothing, as for a page
 		// without a map, so the next run asks again.
-		"nothing runs, untagged": {16, true, true, untagged(stored), inference.RepoMapResult{Call: called, Map: ciOnly}, true, true, diagram.Sentinel(), "nothing of it runs in production, still, declined"},
-		"untagged redrawn":       {16, true, true, untagged(stored), inference.RepoMapResult{Call: called, Map: stored}, true, true, stored, "repository map: drawn"},
-		"untagged, null":         {16, true, true, untagged(stored), inference.RepoMapResult{Call: called}, true, false, stored, "none drawn, asked again by the next run"},
+		"nothing runs, untagged": {16, true, true, untagged(stored), inference.RepoMapResult{Call: called, Map: ciOnly}, true, true, diagram.Sentinel(), "map declined, still nothing of it runs in production"},
+		"untagged redrawn":       {16, true, true, untagged(stored), inference.RepoMapResult{Call: called, Map: stored}, true, true, stored, `msg="map drawn" step="repository map" `},
+		"untagged, null":         {16, true, true, untagged(stored), inference.RepoMapResult{Call: called}, true, false, stored, "no map drawn, asked again by the next run"},
 	} {
 		x := newWorld(t, c.calls)
 		var logs strings.Builder
@@ -2223,10 +2223,10 @@ func TestRun_RepoMapAskedAgain(t *testing.T) {
 		want    *diagram.Diagram
 		wantLog string
 	}{
-		"then fits":      {16, []inference.RepoMapResult{over, {Call: called, Map: partsMap(14)}}, 2, partsMap(14), "drawn (14 nodes"},
+		"then fits":      {16, []inference.RepoMapResult{over, {Call: called, Map: partsMap(14)}}, 2, partsMap(14), `msg="map drawn" step="repository map" nodes=14 `},
 		"three refusals": {16, []inference.RepoMapResult{over, over, over}, 3, diagram.Sentinel(), "still refused, declined"},
 		"last call":      {4, []inference.RepoMapResult{over, {Call: called, Map: partsMap(14)}}, 1, nil, "still refused, the stored one kept"},
-		"null on retry":  {16, []inference.RepoMapResult{over, {Call: called}}, 2, nil, "none drawn, asked again by the next run"},
+		"null on retry":  {16, []inference.RepoMapResult{over, {Call: called}}, 2, nil, "no map drawn, asked again by the next run"},
 	} {
 		x := newWorld(t, c.calls)
 		var logs strings.Builder
@@ -2900,8 +2900,8 @@ func TestRun_SubjectItemCostsOnlyItself(t *testing.T) {
 		p.Statements[1].ID != "s2" || p.Statements[1].Checked != head || p.Statements[2].Name != "Gut" {
 		t.Fatalf("page = %+v; want s1 as stored and unchecked, s2 kept and confirmed, Gut added", p.Statements)
 	}
-	for _, want := range []string{"edit left out: s1 (statement kind opinion not on a repository page), kept as stored",
-		`new statement left out: \"Leer\" (empty statement)`, "drop left out: s2 (confirmed too, kept)"} {
+	for _, want := range []string{`msg="edit left out" step=Anmeldung items="s1 (statement kind opinion not on a repository page), kept as stored`,
+		`msg="new statement left out" step=Anmeldung items="\"Leer\" (empty statement)`, `msg="drop left out" step=Anmeldung items="s2 (confirmed too, kept)`} {
 		if !strings.Contains(logs.String(), want) {
 			t.Errorf("log lacks %q:\n%s", want, logs.String())
 		}
@@ -2929,10 +2929,10 @@ func TestRun_UnknownIDsLeftOut(t *testing.T) {
 	if page.Summary != "Ein Service." || len(page.Statements) != 1 || page.Statements[0].ID != "s1" {
 		t.Errorf("page = %+v, want the overview's patch applied", page)
 	}
-	if !strings.Contains(buf.String(), `the overview: unknown ids left out" ids="[s77 8b0d8f4a]"`) {
+	if !strings.Contains(buf.String(), `msg="unknown ids left out" step=overview ids="[s77 8b0d8f4a]"`) {
 		t.Errorf("log lacks the unknown ids:\n%s", buf.String())
 	}
-	if !strings.Contains(buf.String(), "Anmeldung: edit left out: s9 (unknown id)") || strings.Contains(buf.String(), "Anmeldung skipped") {
+	if !strings.Contains(buf.String(), `msg="edit left out" step=Anmeldung items="s9 (unknown id)`) || strings.Contains(buf.String(), `msg="step skipped" step=Anmeldung`) {
 		t.Errorf("an invented edit was not left out alone:\n%s", buf.String())
 	}
 }

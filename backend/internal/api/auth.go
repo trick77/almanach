@@ -95,7 +95,7 @@ func (d Deps) callback(w http.ResponseWriter, r *http.Request) {
 		err = errNoSubject
 	}
 	if err != nil {
-		d.Log.WarnContext(ctx, "oidc callback failed", logging.Err(err))
+		d.Log.WarnContext(ctx, "OIDC callback failed", logging.Err(err))
 		http.Redirect(w, r, "/?auth_error=oidc_callback_failed", http.StatusFound)
 		return
 	}

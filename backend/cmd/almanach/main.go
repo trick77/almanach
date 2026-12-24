@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,7 +54,10 @@ func main() {
 	var err error
 	switch cmd {
 	case "serve":
-		err = withLog(serve)
+		// The last line, after everything serve closes on its way out.
+		if err = withLog(serve); err == nil {
+			slog.Info("stopped")
+		}
 	case "migrate":
 		err = withLog(migrate)
 	case "backup":
@@ -88,20 +92,16 @@ const optimizeGrace = 5 * time.Second
 // An unknown BACKEND_LOG_LEVEL still fails startup: logging starts at info so the
 // fault surfaces with the rest of the config's.
 func withLog(fn func(*slog.Logger) error) error {
-	env := os.Getenv("BACKEND_ENV")
-	if env == "" {
-		env = "dev"
-	}
 	level := os.Getenv("BACKEND_LOG_LEVEL")
 	if _, err := logging.ParseLevel(level); err != nil {
 		level = ""
 	}
-	log, err := logging.Setup(logging.Options{Level: level, Format: logging.Splunk, Writer: os.Stdout, Service: "almanach", Env: env})
+	log, err := logging.Setup(logging.Options{Level: level, Format: logging.ECS, Writer: os.Stdout, Service: "almanach"})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "almanach:", err)
 		os.Exit(1)
 	}
-	log.Info("almanach version: " + version.String())
+	log.Info("starting", "version", version.String())
 	return fn(log)
 }
 
@@ -127,12 +127,12 @@ func startModel(ctx context.Context, log *slog.Logger, label, model, effort stri
 	}
 	switch {
 	case err != nil:
-		log.Error(label + ": " + err.Error())
+		log.Error("startup check failed", "check", label, "model", model, logging.Err(err))
 		return nil, false
 	case warning != "":
-		log.Warn(label + ": " + warning)
+		log.Warn("startup check warned", "check", label, "model", model, "reason", warning)
 	default:
-		log.Info(label+": OK", "model", model)
+		log.Info("startup check passed", "check", label, "model", model)
 	}
 	return llm, true
 }
@@ -232,7 +232,7 @@ func backup(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	log.Info("backup written", "file", dest, "bytes", size, "took", time.Since(start).Round(time.Millisecond).String())
+	log.Info("backup written", "file", dest, "size_bytes", size, "took", time.Since(start).Round(time.Millisecond))
 	return nil
 }
 
@@ -244,7 +244,7 @@ func serve(log *slog.Logger) error {
 	if err != nil {
 		return err
 	}
-	log.Info("config: " + app.Summary())
+	log.Info("config loaded", "settings", app.Summary())
 
 	ctx, stop := run.Context(context.Background())
 	defer stop()
@@ -258,17 +258,17 @@ func serve(log *slog.Logger) error {
 		err = db.SchemaCurrent(ctx)
 	}
 	if err != nil {
-		log.Error("Database: " + err.Error())
-		checks = append(checks, "Database")
+		log.Error("startup check failed", "check", "database", logging.Err(err))
+		checks = append(checks, "database")
 	} else {
-		log.Info("Database: OK", "path", app.DBPath)
+		log.Info("startup check passed", "check", "database", "file", app.DBPath)
 	}
 	keys, err := teamkeys.Load(app.TeamKeysPath)
 	if err != nil {
-		log.Error("Team keys: " + err.Error())
-		checks = append(checks, "Team keys")
+		log.Error("startup check failed", "check", "team keys", logging.Err(err))
+		checks = append(checks, "team keys")
 	} else {
-		log.Info("Team keys: OK", "teams", keys.Teams())
+		log.Info("startup check passed", "check", "team keys", "teams", keys.Teams())
 	}
 	// Cut answers beside the database: the gateway keeps none (2026-11-10).
 	cutDir := filepath.Join(filepath.Dir(app.DBPath), "cuts")
@@ -312,13 +312,13 @@ func serve(log *slog.Logger) error {
 			key = k
 		}
 		if len(faults) > 0 {
-			log.Error("Sources: " + strings.Join(faults, "; "))
-			checks = append(checks, "Sources")
+			log.Error("startup check failed", "check", "sources", logging.Err(errors.New(strings.Join(faults, "; "))))
+			checks = append(checks, "sources")
 		} else {
-			log.Info("Sources: OK", "dir", app.Sources.ReposDir, "git", gitBin, "token_key", key.Enabled())
+			log.Info("startup check passed", "check", "sources", "dir", app.Sources.ReposDir, "git", gitBin, "token_key", key.Enabled())
 		}
 	} else {
-		log.Info("Sources: off (BACKEND_REPOS_DIR unset)")
+		log.Info("sources off, BACKEND_REPOS_DIR is unset")
 	}
 	// The sign-in. Discovery runs in the background from the first attempt
 	// on, so boot never waits for the provider; one that does not answer
@@ -395,9 +395,9 @@ func serve(log *slog.Logger) error {
 		Sources: sources, Queue: queue, Metrics: metrics, DailyBudgetNanoUSD: app.Baseline.DailyBudgetNanoUSD, OIDC: oidcSvc, Sessions: sessions,
 		RedirectURL: app.OIDC.RedirectURL, Log: log})
 
-	addr := app.Addr
-	log.Info("listening", "addr", addr, "auth", string(app.AuthMode))
-	runErr := httpx.Serve(ctx, httpx.NewServer(addr, srv.Handler()), 15*time.Second)
+	runErr := httpx.ServeReady(ctx, httpx.NewServer(app.Addr, srv.Handler()), 15*time.Second, func(a net.Addr) {
+		log.Info("started", "addr", a.String(), "auth", string(app.AuthMode))
+	})
 
 	if poller != nil {
 		poller.Stop()
@@ -409,9 +409,5 @@ func serve(log *slog.Logger) error {
 	octx, cancel := context.WithTimeout(context.Background(), optimizeGrace)
 	db.Optimize(octx)
 	cancel()
-	if runErr != nil {
-		return runErr
-	}
-	log.Info("almanach stopped")
-	return nil
+	return runErr
 }

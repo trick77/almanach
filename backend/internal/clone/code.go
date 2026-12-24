@@ -175,12 +175,12 @@ func (c *Code) ReadFiles(ctx context.Context, key, slug, sha string, files []bas
 				continue
 			}
 			if baseline.Generated(body) {
-				c.p.Log.InfoContext(ctx, "baseline: generated file left out", "project", key, "repo", slug, "path", f.Path)
+				c.p.Log.InfoContext(ctx, "generated file left out", "area", "baseline", "project", key, "repo", slug, "path", f.Path)
 				continue
 			}
 			body, ok := redact.File(f.Path, body)
 			if !ok {
-				c.p.Log.InfoContext(ctx, "baseline: Secret manifest or Terraform state left out", "project", key, "repo", slug, "path", f.Path)
+				c.p.Log.InfoContext(ctx, "secret manifest or Terraform state left out", "area", "baseline", "project", key, "repo", slug, "path", f.Path)
 				continue
 			}
 			// The head of a large file, cut at a line's end; one with no line

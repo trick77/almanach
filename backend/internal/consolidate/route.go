@@ -14,6 +14,7 @@ import (
 	"github.com/trick77/almanach/internal/lang"
 	"github.com/trick77/almanach/internal/prompts"
 	"github.com/trick77/almanach/internal/store"
+	"github.com/trick77/ship/kit/logging"
 )
 
 // Router is a catalogue model that can route: stage 1 of the filter stage,
@@ -156,8 +157,8 @@ func (w *Worker) logRouterBudget() {
 		source = fmt.Sprintf("the gateway's %d capped", b.listed)
 	}
 	routerBudgetLog.Do(func() {
-		w.log.Info(fmt.Sprintf("baseline: router: a %d-token context (%s), a prompt of at most %d tokens, listing ceiling %s",
-			b.window, source, b.prompt, kib(int64(b.ceiling))))
+		w.log.Info("router budget set", "area", areaBaseline, "context_tokens", b.window, "source", source, "max_prompt_tokens", b.prompt,
+			"max_listing_bytes", b.ceiling)
 	})
 }
 
@@ -169,6 +170,7 @@ func (w *Worker) Route(ctx context.Context, key, slug, commit string) (RouteDry,
 	if !ok {
 		return RouteDry{}, errNoRouter
 	}
+	ctx = logging.With(ctx, "area", areaBaseline)
 	r := &store.BaselineRun{ProjectKey: key, Slug: slug, Commit: commit}
 	tree, err := w.base.Code.Tree(ctx, key, slug, commit)
 	if err != nil {

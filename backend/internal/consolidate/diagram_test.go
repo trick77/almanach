@@ -136,7 +136,7 @@ func TestFoldFlowSelfAndRepeatedEdgesTakenOut(t *testing.T) {
 	if d := st.revisions[0].Statements[0].Diagram; d == nil || len(d.Edges) != 1 || d.Edges[0].To != "b" {
 		t.Errorf("diagram = %+v, want the one edge a → b", d)
 	}
-	if !strings.Contains(logs.String(), `self or repeated edges taken out: \"Ablage\" (a → a, a → b)`) {
+	if !strings.Contains(logs.String(), `msg="self or repeated edges taken out" step=repository items="\"Ablage\" (a → a, a → b)`) {
 		t.Errorf("log lacks the edges taken out:\n%s", logs.String())
 	}
 }

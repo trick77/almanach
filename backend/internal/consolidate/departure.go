@@ -3,8 +3,6 @@ package consolidate
 import (
 	"context"
 	"errors"
-	"fmt"
-	"log/slog"
 	"strings"
 
 	"github.com/trick77/almanach/internal/config"
@@ -33,7 +31,7 @@ func (w *Worker) departureStep(ctx context.Context, r *store.BaselineRun, plan r
 		return err
 	}
 	if page.RevisionID == 0 {
-		w.log.InfoContext(ctx, "baseline: departure: the project has no page, nothing to take out")
+		w.log.InfoContext(ctx, "departure takes nothing out, the project has no page")
 		return w.finish(ctx, r, plan)
 	}
 	departed, err := w.departed(ctx, r.ProjectKey)
@@ -47,7 +45,7 @@ func (w *Worker) departureStep(ctx context.Context, r *store.BaselineRun, plan r
 	active := slugs(repos)
 	due, err := w.base.Store.DepartureDue(ctx, r.ProjectKey)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: departure read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "departure read failed, drain paused", logging.Err(err))
 		return errStop
 	}
 	withMap := page
@@ -57,14 +55,14 @@ func (w *Worker) departureStep(ctx context.Context, r *store.BaselineRun, plan r
 	settle := false
 	switch {
 	case len(departed) == 0:
-		w.log.InfoContext(ctx, "baseline: departure: no repository is deactivated any more, no call")
+		w.log.InfoContext(ctx, "departure without a call", "reason", "no repository is deactivated any more")
 	case !due:
-		w.log.InfoContext(ctx, "baseline: departure: already taken out of the page, no call")
+		w.log.InfoContext(ctx, "departure without a call", "reason", "already taken out of the page")
 	case len(active) < 2:
-		w.log.InfoContext(ctx, "baseline: departure: a project of one or none, no call")
+		w.log.InfoContext(ctx, "departure without a call", "reason", "a project of one or none")
 		settle = true
 	case r.Calls >= w.base.Limits.MaxCalls:
-		w.log.WarnContext(ctx, "baseline: departure: the run's calls are spent, the map alone, still due")
+		w.log.WarnContext(ctx, "departure still due, the map alone taken out", "reason", "the run's calls are spent")
 	default:
 		res := w.base.Describer.Describe(ctx, renderDeparture(*r, withMap, otherRepos(repos, ""), active, departed, w.limits))
 		okCall, err := w.call(ctx, r, store.PurposeProject, res.Call)
@@ -73,11 +71,11 @@ func (w *Worker) departureStep(ctx context.Context, r *store.BaselineRun, plan r
 		}
 		switch {
 		case err != nil:
-			w.log.WarnContext(ctx, "baseline: departure: "+err.Error()+", the map alone, still due")
+			w.log.WarnContext(ctx, "departure still due, the map alone taken out", logging.Err(err))
 		case !okCall:
-			w.log.WarnContext(ctx, "baseline: departure: the call failed: "+res.Outcome.String()+", the map alone, still due")
+			w.log.WarnContext(ctx, "departure still due, the map alone taken out", "reason", "the call failed", "outcome", res.Outcome)
 		case res.Description == nil:
-			w.log.InfoContext(ctx, "baseline: departure: no rewrite asked")
+			w.log.InfoContext(ctx, "departure asked for no rewrite")
 			settle = true
 		default:
 			// The map is the code's: whatever came back, the trimmed one.
@@ -92,7 +90,7 @@ func (w *Worker) departureStep(ctx context.Context, r *store.BaselineRun, plan r
 				return err
 			}
 			if refused != "" {
-				w.log.WarnContext(ctx, "baseline: departure: rewrite refused ("+refused+"), the map alone, still due")
+				w.log.WarnContext(ctx, "departure still due, the map alone taken out", "reason", "rewrite refused: "+refused)
 				break
 			}
 			settle = true
@@ -109,19 +107,19 @@ func (w *Worker) departureStep(ctx context.Context, r *store.BaselineRun, plan r
 		return err
 	}
 	if rev == nil {
-		w.log.InfoContext(ctx, "baseline: departure: the project page changes nothing, no revision")
+		w.log.InfoContext(ctx, "departure changes nothing on the project page, no revision")
 		if err := w.save(ctx, *r); err != nil {
 			return err
 		}
 	} else {
 		n, ok, err := w.base.Store.ApplyBaselineStep(ctx, *rev, *r)
 		if err != nil {
-			w.log.WarnContext(ctx, "baseline: departure revision write failed", logging.Err(err))
+			w.log.WarnContext(ctx, "departure revision write failed", logging.Err(err))
 			return w.stepBusy(ctx, r, prev, "departure", err)
 		}
 		w.stepWritten()
 		if ok {
-			w.log.InfoContext(ctx, fmt.Sprintf("baseline: departure: project description revision %d (%d statements)", n, len(rev.Statements)))
+			w.log.InfoContext(ctx, "project description written", "step", "departure", "revision", n, "statements", len(rev.Statements))
 		}
 	}
 	if settle {
@@ -138,7 +136,7 @@ func (w *Worker) settle(ctx context.Context, key string, departed []string) {
 		return
 	}
 	if err := w.base.Store.SettleDepartures(ctx, key, departed); err != nil {
-		w.log.WarnContext(ctx, "baseline: departure not settled, a later project step takes it out again", logging.Err(err))
+		w.log.WarnContext(ctx, "departure not settled, a later project step takes it out again", logging.Err(err))
 	}
 }
 
@@ -179,7 +177,7 @@ func (w *Worker) keepProvenance(ctx context.Context, before store.Page, rev *sto
 		out.Statements = append(out.Statements, s)
 	}
 	if len(added) > 0 {
-		w.log.WarnContext(ctx, "baseline: departure: statements added, left out", slog.Any("ids", added))
+		w.log.WarnContext(ctx, "statements added by a departure left out", "ids", added)
 	}
 	out.Chars = prose(out.Summary, out.Statements)
 	return &out
@@ -189,7 +187,7 @@ func (w *Worker) keepProvenance(ctx context.Context, before store.Page, rev *sto
 func (w *Worker) departed(ctx context.Context, key string) ([]string, error) {
 	departed, err := w.base.Store.DepartedRepos(ctx, key)
 	if err != nil {
-		w.log.WarnContext(ctx, "baseline: deactivated repositories read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "deactivated repositories read failed, drain paused", logging.Err(err))
 		return nil, errStop
 	}
 	return departed, nil

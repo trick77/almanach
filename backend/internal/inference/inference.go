@@ -160,8 +160,8 @@ func (c *Client) Startup(ctx context.Context) (warning string, err error) {
 			// Which output limit holds is told once: a gateway's below the
 			// profile's shrinks every answer and the restyle's parts.
 			if c.outputTokens > 0 {
-				c.log.Info("inference: output limit", "model", c.model, "gateway", c.outputTokens, "profile", p.Limits.MaxOutput,
-					"held", c.maxOutput(p))
+				c.log.Info("output limit set", "area", "inference", "model", c.model, "gateway_tokens", c.outputTokens, "profile_tokens", p.Limits.MaxOutput,
+					"held_tokens", c.maxOutput(p))
 			}
 			// A field of the alias's row llmwire could not read (a limit as
 			// a string) leaves the profile's: said, never silent. Another
@@ -359,29 +359,18 @@ type CallCost struct {
 	Streamed bool
 }
 
-// LogLine is the cost record for the log.
-func (c CallCost) LogLine() string {
-	cost := "unpriced"
-	if c.NanoUSD != nil {
-		cost = "$" + milliUSD(*c.NanoUSD)
-	}
-	reasoning := "-"
+// LogAttrs is the cost record for the log, as key-value pairs: the price in
+// integer nano-USD, never a float. What was not reported (reasoning, a
+// price) is no pair, never a zero.
+func (c CallCost) LogAttrs() []any {
+	attrs := []any{"model", c.Model, "call_id", c.CallID, "in_tokens", c.InputTokens, "cached_tokens", c.CachedTokens, "out_tokens", c.OutputTokens}
 	if c.ReasoningTokens != nil {
-		reasoning = strconv.FormatInt(*c.ReasoningTokens, 10)
+		attrs = append(attrs, "reasoning_tokens", *c.ReasoningTokens)
 	}
-	return fmt.Sprintf("model=%s in=%d cached=%d out=%d reasoning=%s cost=%s call-id=%s", c.Model, c.InputTokens, c.CachedTokens, c.OutputTokens, reasoning, cost, c.CallID)
-}
-
-// milliUSD is nano-USD at three decimals, rounded half up on the integer,
-// never through a float: the log's figure is the costs page's (store.USD,
-// which this package does not import).
-func milliUSD(nano int64) string {
-	sign := ""
-	if nano < 0 {
-		sign, nano = "-", -nano
+	if c.NanoUSD != nil {
+		attrs = append(attrs, "cost_nano_usd", *c.NanoUSD)
 	}
-	milli := (nano + 500_000) / 1_000_000
-	return fmt.Sprintf("%s%d.%03d", sign, milli/1000, milli%1000)
+	return attrs
 }
 
 // MergeResult is one merge call.
@@ -705,7 +694,8 @@ func (c *Client) logCut(callID string, why error, budget cutBudget, parts ...cut
 		if tail == "" {
 			tail = head
 		}
-		c.log.Warn("answer cut", "model", c.model, "call_id", callID, "what", p.what, "chars", len(p.text), "budget", budget, "head", head, "tail", tail, "file", file)
+		c.log.Warn("answer cut", "model", c.model, "call_id", callID, "what", p.what, "chars", len(p.text), "budget", budget, "answer_head", head,
+			"answer_tail", tail, "file", file)
 		if p.what == "answer" {
 			c.logShape(callID, p.text, file)
 		}
@@ -749,7 +739,8 @@ func (c *Client) unparseable(call *Call, content string, reasons ...any) {
 	head, tail := window(red)
 	why := redact.Text(whyUnparseable(content, reasons))
 	file := c.keepCut(cutKindUnparseable, call.Cost.CallID, errors.New(why), call.budget, answerPart(red))
-	c.log.Warn("answer unparseable", "model", c.model, "call_id", call.Cost.CallID, "chars", len(content), "budget", call.budget, "why", why, "head", head, "tail", tail, "file", file)
+	c.log.Warn("answer unparseable", "model", c.model, "call_id", call.Cost.CallID, "chars", len(content), "budget", call.budget, "reason", why,
+		"answer_head", head, "answer_tail", tail, "file", file)
 	c.logShape(call.Cost.CallID, red, file)
 	begins := []rune(strings.Join(strings.Fields(head), " "))
 	if len(begins) > 120 {

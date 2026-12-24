@@ -69,6 +69,20 @@ type Merger interface {
 	Merge(ctx context.Context, req inference.MergeRequest) inference.MergeResult
 }
 
+// The area on the worker's log lines, bound to the context where the kind
+// of item is known: what a run or a brief calls logs under its area.
+const (
+	areaConsolidate = "consolidate"
+	areaBaseline    = "baseline"
+	areaBrief       = "brief"
+)
+
+// callAttrs is a model call's log line: what it was for, how it ended, what
+// it cost.
+func callAttrs(purpose string, c inference.Call) []any {
+	return append([]any{"purpose", purpose, "outcome", c.Outcome}, c.Cost.LogAttrs()...)
+}
+
 // Worker is the consolidation loop.
 type Worker struct {
 	store  Store
@@ -244,7 +258,7 @@ func (w *Worker) hold(ctx context.Context, cause string, retryAfter time.Duratio
 	wait := max(w.backoff, retryAfter)
 	w.retryAt = w.now().Add(wait)
 	w.setHold(w.retryAt, cause)
-	w.log.WarnContext(ctx, fmt.Sprintf("consolidate: hold (%s) for %s, no fold until then", cause, wait))
+	w.log.WarnContext(ctx, "on hold, no fold until then", "cause", cause, "wait", wait)
 }
 
 // holdWrite pauses the worker after a write the store refused for a
@@ -272,7 +286,7 @@ func (w *Worker) holdWrite(ctx context.Context, err error) {
 		w.retryAt = until
 		w.setHold(w.retryAt, HoldWrite)
 	}
-	w.log.ErrorContext(ctx, fmt.Sprintf("consolidate: the store refused a write, hold for %s, no fold until then", w.retryAt.Sub(w.now())), logging.Err(err))
+	w.log.ErrorContext(ctx, "the store refused a write, on hold, no fold until then", "wait", w.retryAt.Sub(w.now()), logging.Err(err))
 }
 
 // WithDiskCheck gives the worker a check of the room on the store's disk
@@ -301,7 +315,7 @@ func (w *Worker) diskLow(ctx context.Context) bool {
 // refused: a busy one like a gateway, any other under the write hold.
 func (w *Worker) holdStore(ctx context.Context, err error) {
 	if store.IsBusy(err) {
-		w.log.WarnContext(ctx, "consolidate: a write met a busy database", logging.Err(err))
+		w.log.WarnContext(ctx, "a write met a busy database", logging.Err(err))
 		w.hold(ctx, HoldBusy, 0)
 		return
 	}
@@ -339,7 +353,7 @@ func (w *Worker) Wake() {
 
 // Start runs the loop until Stop asks it to end or ctx ends.
 func (w *Worker) Start(ctx context.Context) {
-	ctx, w.cancel = context.WithCancel(ctx)
+	ctx, w.cancel = context.WithCancel(logging.With(ctx, "area", areaConsolidate))
 	go func() {
 		defer close(w.done)
 		for {
@@ -376,7 +390,7 @@ func (w *Worker) Stop(grace time.Duration) {
 	select {
 	case <-w.done:
 	case <-time.After(grace):
-		w.log.Warn("consolidate: fold still running after the grace period, cancelling it")
+		w.log.Warn("fold still running after the grace period, cancelling it", "area", areaConsolidate)
 		w.cancel()
 		<-w.done
 	}
@@ -389,7 +403,7 @@ func (w *Worker) Stop(grace time.Duration) {
 func (w *Worker) paused(ctx context.Context) bool {
 	p, err := w.store.WorkerPause(ctx)
 	if err != nil {
-		w.log.WarnContext(ctx, "consolidate: pause read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "pause read failed, drain paused", logging.Err(err))
 		return true
 	}
 	return p != nil
@@ -428,7 +442,7 @@ func (w *Worker) drain(ctx context.Context) {
 	var brief *store.BriefJob
 	defer func() {
 		if r := recover(); r != nil {
-			w.log.ErrorContext(ctx, fmt.Sprintf("consolidate: drain panicked: %v", r), slog.String("stack", string(debug.Stack())))
+			w.log.ErrorContext(ctx, "drain panicked", "panic", r, "stack", string(debug.Stack()))
 			w.dropAfterPanic(ctx, notes, run, brief, r)
 		}
 	}()
@@ -458,7 +472,7 @@ func (w *Worker) drain(ctx context.Context) {
 		}
 		q, ok, err := w.store.NextQueued(ctx, w.now().Add(-w.foldDelay))
 		if err != nil {
-			w.log.WarnContext(ctx, "consolidate: queue read failed", logging.Err(err))
+			w.log.WarnContext(ctx, "note queue read failed", logging.Err(err))
 			return
 		}
 		if ok {
@@ -471,7 +485,7 @@ func (w *Worker) drain(ctx context.Context) {
 			// (delivered again before its call) is not taken forever.
 			for laps := left; ; laps-- {
 				if err != nil {
-					w.log.WarnContext(ctx, "consolidate: the repository's queued notes not read", logging.Err(err))
+					w.log.WarnContext(ctx, "the repository's queued notes not read", logging.Err(err))
 					return
 				}
 				notes = batch
@@ -494,7 +508,7 @@ func (w *Worker) drain(ctx context.Context) {
 		if !briefsWait {
 			j, ok, err := w.nextBrief(ctx)
 			if err != nil {
-				w.log.WarnContext(ctx, "brief: queue read failed", logging.Err(err))
+				w.log.WarnContext(ctx, "brief queue read failed", logging.Err(err))
 				return
 			}
 			if ok {
@@ -528,7 +542,7 @@ func (w *Worker) drain(ctx context.Context) {
 func (w *Worker) dropAfterPanic(ctx context.Context, notes []store.QueuedNote, run *store.BaselineRun, brief *store.BriefJob, cause any) {
 	defer func() {
 		if r := recover(); r != nil {
-			w.log.ErrorContext(ctx, fmt.Sprintf("consolidate: dropping the item after a panic panicked too: %v", r))
+			w.log.ErrorContext(ctx, "dropping the item after a panic panicked too", "panic", r)
 		}
 	}()
 	switch {
@@ -540,7 +554,7 @@ func (w *Worker) dropAfterPanic(ctx context.Context, notes []store.QueuedNote, r
 		w.failBrief(ctx, *brief, fmt.Sprintf("panic: %v", cause))
 	case brief != nil:
 		if err := w.base.Briefs.Store.PushedBrief(ctx, brief.RepoID, store.PushFailed, "", fmt.Sprintf("panic: %v", cause)); err != nil {
-			w.log.WarnContext(ctx, "brief: push outcome not written", logging.Err(err))
+			w.log.WarnContext(ctx, "brief push outcome not written", logging.Err(err))
 		}
 	}
 }
@@ -600,12 +614,12 @@ func (w *Worker) foldOrIgnore(ctx context.Context, batch []store.QueuedNote) boo
 	if w.base != nil {
 		known, err := w.base.Store.IsSourceRepo(ctx, q.ProjectKey, q.RepoSlug)
 		if err != nil {
-			w.log.WarnContext(ctx, "consolidate: source check failed, drain paused", logging.Err(err))
+			w.log.WarnContext(ctx, "source check failed, drain paused", logging.Err(err))
 			return false
 		}
 		if !known {
 			for _, n := range batch {
-				w.log.InfoContext(ctx, "consolidate: "+n.PRKey+" ignored: no source repository "+n.ProjectKey+"/"+n.RepoSlug)
+				w.log.InfoContext(ctx, "note ignored, no source repository", "pr_key", n.PRKey, "project", n.ProjectKey, "repo", n.RepoSlug)
 				if err := w.store.MarkConsolidated(ctx, n.ProjectKey, n.RepoSlug, n.PRID, n.DeliveryID); err != nil {
 					w.holdStore(ctx, err)
 					return false
@@ -657,7 +671,7 @@ func (w *Worker) noteWritable(ctx context.Context, q store.QueuedNote) (counted 
 	case attempts == 0:
 		// Delivered again meanwhile: the new note is queued with no attempt
 		// against it, and folding the old one would buy nothing.
-		w.log.InfoContext(ctx, "consolidate: "+q.PRKey+" delivered again meanwhile, the new note folded instead")
+		w.log.InfoContext(ctx, "note delivered again meanwhile, the new one folded instead", "pr_key", q.PRKey)
 		return 0, false, true
 	case attempts < maxFoldAttempts:
 		// The backoff stays: a page write refused after it holds longer.
@@ -745,7 +759,7 @@ func (w *Worker) fold(ctx context.Context, batch []store.QueuedNote, counted int
 		// Uncaught it ends the process, and every restart meets the same
 		// oldest note again.
 		if r := recover(); r != nil {
-			w.log.ErrorContext(ctx, fmt.Sprintf("consolidate: %s panicked: %v", q.PRKey, r), slog.String("stack", string(debug.Stack())))
+			w.log.ErrorContext(ctx, "fold panicked", "panic", r, "stack", string(debug.Stack()))
 			deferred, failed, split = false, "", false
 			if !repoWrote {
 				failed = fmt.Sprintf("panic: %v", r)
@@ -770,7 +784,7 @@ func (w *Worker) fold(ctx context.Context, batch []store.QueuedNote, counted int
 	// file that refuses holds them, anything else fails them, never
 	// consolidated with nothing folded.
 	readFailed := func(what string, err error) {
-		w.log.WarnContext(ctx, "consolidate: "+what+" failed", logging.Err(err))
+		w.log.WarnContext(ctx, "read before the fold failed", "read", what, logging.Err(err))
 		if deferred = w.deferStore(ctx, batch, err, counted); !deferred {
 			failed = what + " failed: " + err.Error()
 		}
@@ -811,7 +825,7 @@ func (w *Worker) fold(ctx context.Context, batch []store.QueuedNote, counted int
 		OutputTokens: res.Cost.OutputTokens, ReasoningTokens: res.Cost.ReasoningTokens, CostNanoUSD: res.Cost.NanoUSD, CallID: res.Cost.CallID,
 		Streamed: res.Cost.Streamed, BatchPRKeys: foldKeys(batch),
 	})
-	w.log.InfoContext(ctx, fmt.Sprintf("consolidate: merge call %s (%s)", res.Outcome, res.Cost.LogLine()))
+	w.log.InfoContext(ctx, "model call done", callAttrs("merge", res.Call)...)
 	if gateway, retryAfter := gatewayClass(res.Call); gateway {
 		cause := gatewayCause(res.Call)
 		w.hold(ctx, cause, retryAfter)
@@ -823,8 +837,8 @@ func (w *Worker) fold(ctx context.Context, batch []store.QueuedNote, counted int
 		// the size.
 		if (cause == HoldTimeout || cause == HoldUnavailable) && len(batch) > 1 {
 			w.batchMax[repoKey(q)] = len(batch) / 2
-			w.log.InfoContext(ctx, fmt.Sprintf("consolidate: %d notes failed together (%s), the repository's folds take at most %d",
-				len(batch), cause, len(batch)/2))
+			w.log.InfoContext(ctx, "notes failed together, the repository's next folds take fewer", "notes", len(batch), "cause", cause,
+				"max_notes", len(batch)/2)
 		}
 		// Only the anchor's attempt is counted, as before batching the
 		// oldest note's alone: an outage must not spend a whole day of
@@ -838,7 +852,7 @@ func (w *Worker) fold(ctx context.Context, batch []store.QueuedNote, counted int
 	switch res.Outcome {
 	case inference.OutcomeOK:
 	default:
-		w.log.WarnContext(ctx, fmt.Sprintf("consolidate: %s not folded: %s", strings.Join(foldKeys(batch), ", "), res.Outcome), logging.Err(res.Err))
+		w.log.WarnContext(ctx, "notes not folded", "notes", len(batch), "outcome", res.Outcome, logging.Err(res.Err))
 		failed, split = outcomeReason(res.Call), true
 		return
 	}
@@ -869,7 +883,7 @@ func (w *Worker) fold(ctx context.Context, batch []store.QueuedNote, counted int
 	}
 	if alone {
 		if res.Merge.Project != nil {
-			w.log.InfoContext(ctx, "consolidate: project patch left out, a project of one")
+			w.log.InfoContext(ctx, "project patch left out, a project of one")
 		}
 		return
 	}
@@ -880,7 +894,7 @@ func (w *Worker) fold(ctx context.Context, batch []store.QueuedNote, counted int
 	case err != nil && !repoWrote:
 		deferred = w.deferStore(ctx, batch, err, counted)
 	case err != nil:
-		w.log.WarnContext(ctx, "consolidate: project page left unchanged, the repository's patch kept", logging.Err(err))
+		w.log.WarnContext(ctx, "project page left unchanged, the repository's patch kept", logging.Err(err))
 		// A busy one holds; a refused one leaves the hold to the mark after
 		// it, which meets the same file: held here too, one fold would
 		// double the write backoff twice.
@@ -908,8 +922,7 @@ func (w *Worker) fold(ctx context.Context, batch []store.QueuedNote, counted int
 // ends it, the second half staying queued for the next.
 func (w *Worker) splitFold(ctx context.Context, batch []store.QueuedNote, counted int, reason string) bool {
 	half := len(batch) / 2
-	w.log.WarnContext(ctx, fmt.Sprintf("consolidate: %d notes not folded together, each half folded on its own", len(batch)),
-		slog.String("reason", redact.Text(reason)))
+	w.log.WarnContext(ctx, "notes not folded together, each half folded on its own", "notes", len(batch), "reason", redact.Text(reason))
 	inFirst := anchor(batch) < half
 	for i, part := range [][]store.QueuedNote{batch[:half], batch[half:]} {
 		c := 0
@@ -940,7 +953,7 @@ func (w *Worker) splitFold(ctx context.Context, batch []store.QueuedNote, counte
 func (w *Worker) ledger(ctx context.Context, c store.LLMCall) int64 {
 	id, err := w.store.InsertLLMCall(ctx, c)
 	if err != nil {
-		w.log.ErrorContext(ctx, "consolidate: call row refused, kept for the next item", logging.Err(err))
+		w.log.ErrorContext(ctx, "call row refused, kept for the next item", logging.Err(err))
 		// Kept with the time it was paid: written after midnight, it still
 		// counts for its own day.
 		c.PaidAt = w.now()
@@ -955,7 +968,7 @@ func (w *Worker) ledger(ctx context.Context, c store.LLMCall) int64 {
 func (w *Worker) writeLedger(ctx context.Context) bool {
 	for len(w.unledgered) > 0 {
 		if _, err := w.store.InsertLLMCall(ctx, w.unledgered[0]); err != nil {
-			w.log.WarnContext(ctx, "consolidate: kept call row refused again, drain paused", logging.Err(err))
+			w.log.WarnContext(ctx, "kept call row refused again, drain paused", logging.Err(err))
 			w.holdStore(ctx, err)
 			return false
 		}
@@ -1023,11 +1036,11 @@ const failedRetry = 24 * time.Hour
 func (w *Worker) requeueAged(ctx context.Context) {
 	n, err := w.store.RequeueFailedBefore(ctx, w.now().Add(-failedRetry), maxFoldAttempts)
 	if err != nil {
-		w.log.WarnContext(ctx, "consolidate: aged failed notes not queued again", logging.Err(err))
+		w.log.WarnContext(ctx, "aged failed notes not queued again", logging.Err(err))
 		return
 	}
 	if n > 0 {
-		w.log.InfoContext(ctx, fmt.Sprintf("consolidate: %s queued again after %s", plural(n, "failed note"), failedRetry))
+		w.log.InfoContext(ctx, "aged failed notes queued again", "notes", n, "after", failedRetry)
 	}
 }
 
@@ -1051,9 +1064,9 @@ func (w *Worker) dropTree(ctx context.Context, q store.QueuedNote) func(string) 
 	}
 	none := func(why string, err error) func(string) bool {
 		if errors.Is(err, ErrCloneBusy) {
-			w.log.DebugContext(ctx, "consolidate: clone busy, drops on the model's word")
+			w.log.DebugContext(ctx, "clone busy, drops on the model's word")
 		} else {
-			w.log.InfoContext(ctx, "consolidate: "+why+", drops on the model's word", logging.Err(err))
+			w.log.InfoContext(ctx, "drops on the model's word", "reason", why, logging.Err(err))
 		}
 		return nil
 	}
@@ -1086,6 +1099,9 @@ func (w *Worker) dropTree(ctx context.Context, q store.QueuedNote) func(string) 
 // drain may go on: false when the store refused the mark, so the same note
 // is not paid for again in the same lap.
 func (w *Worker) failNote(ctx context.Context, q store.QueuedNote, reason string, counted bool) bool {
+	// The note itself: a batch's fold has its first one bound, which would
+	// win over a pair of the call's own.
+	ctx = logging.With(ctx, "pr_key", q.PRKey)
 	// Redacted before the cut: a credential cut short is shorter than its
 	// shape, and the store's redaction would miss it.
 	reason = truncate(redact.Text(reason), reasonMaxRunes)
@@ -1098,15 +1114,15 @@ func (w *Worker) failNote(ctx context.Context, q store.QueuedNote, reason string
 	}
 	w.writeOK()
 	if attempts == 0 {
-		w.log.InfoContext(ctx, "consolidate: "+q.PRKey+" consolidated or replaced meanwhile, failure not marked")
+		w.log.InfoContext(ctx, "note consolidated or replaced meanwhile, failure not marked")
 		return true
 	}
 	if attempts >= maxFoldAttempts {
-		w.log.WarnContext(ctx, fmt.Sprintf("consolidate: %s given up after %d failed attempts: %s", q.PRKey, attempts, reason))
+		w.log.WarnContext(ctx, "note given up", "attempt", attempts, "reason", reason)
 		return true
 	}
-	w.log.WarnContext(ctx, fmt.Sprintf("consolidate: %s not folded: %s, attempt %d of %d, queued again by the repository's next run",
-		q.PRKey, reason, attempts, maxFoldAttempts))
+	w.log.WarnContext(ctx, "note not folded, queued again by the repository's next run", "reason", reason, "attempt", attempts,
+		"max_attempts", maxFoldAttempts)
 	return true
 }
 
@@ -1130,11 +1146,11 @@ func truncate(s string, n int) string {
 func (w *Worker) requeueFailed(ctx context.Context, project, repo string) {
 	n, err := w.store.RequeueFailed(ctx, project, repo, maxFoldAttempts)
 	if err != nil {
-		w.log.WarnContext(ctx, "consolidate: failed notes not queued again", logging.Err(err))
+		w.log.WarnContext(ctx, "failed notes not queued again", logging.Err(err))
 		return
 	}
 	if n > 0 {
-		w.log.InfoContext(ctx, fmt.Sprintf("consolidate: %s queued again after the run", plural(n, "failed note")))
+		w.log.InfoContext(ctx, "failed notes queued again after the run", "notes", n)
 	}
 }
 
@@ -1172,6 +1188,7 @@ const collectionLead = "_This project is a collection: repositories that each st
 // fold of several defers its first note alone: the others keep their
 // place uncounted.
 func (w *Worker) deferNote(ctx context.Context, q store.QueuedNote, outcome string, cause error, counted int) {
+	ctx = logging.With(ctx, "pr_key", q.PRKey)
 	attempts := counted
 	if attempts == 0 {
 		var err error
@@ -1179,7 +1196,7 @@ func (w *Worker) deferNote(ctx context.Context, q store.QueuedNote, outcome stri
 		if errors.Is(err, sql.ErrNoRows) {
 			// No row to count against (no delivery id, the repository
 			// removed meanwhile): nothing refused, the hold already on stands.
-			w.log.WarnContext(ctx, "consolidate: defer found no note to count", logging.Err(err))
+			w.log.WarnContext(ctx, "defer found no note to count", logging.Err(err))
 			return
 		}
 		if err != nil {
@@ -1191,13 +1208,12 @@ func (w *Worker) deferNote(ctx context.Context, q store.QueuedNote, outcome stri
 	if attempts == 0 {
 		// A later delivery replaced the note while it was folded: that one
 		// is queued with no attempt against it.
-		w.log.InfoContext(ctx, fmt.Sprintf("consolidate: %s not folded: %s, delivered again meanwhile, the new note kept for after the hold",
-			q.PRKey, outcome), logging.Err(cause))
+		w.log.InfoContext(ctx, "note not folded, delivered again meanwhile, the new one kept for after the hold", "outcome", outcome, logging.Err(cause))
 		return
 	}
 	if attempts < maxFoldAttempts {
-		w.log.WarnContext(ctx, fmt.Sprintf("consolidate: %s not folded: %s, attempt %d of %d, kept for after the hold",
-			q.PRKey, outcome, attempts, maxFoldAttempts), logging.Err(cause))
+		w.log.WarnContext(ctx, "note not folded, kept for after the hold", "outcome", outcome, "attempt", attempts, "max_attempts", maxFoldAttempts,
+			logging.Err(cause))
 		return
 	}
 	reason := outcome
@@ -1241,17 +1257,17 @@ func (w *Worker) deferStore(ctx context.Context, batch []store.QueuedNote, err e
 func (w *Worker) apply(ctx context.Context, batch []store.QueuedNote, scope, repo string, current store.Page, p *inference.Patch, callID *int64,
 	exists func(string) bool) (wrote bool, refused string, err error) {
 	if p == nil {
-		w.log.InfoContext(ctx, "consolidate: "+scope+" description unchanged")
+		w.log.InfoContext(ctx, "description unchanged", "step", scope)
 		return false, "", nil
 	}
 	q := batch[0]
-	at := "consolidate: " + scope
+	at := scope
 	patch := *p
 	// A collection's page is its summary alone: code holds what the prompt
 	// says (collectionProject).
 	if scope == store.ScopeProject && current.Collection() {
 		if n := len(patch.Statements) + len(patch.Added) + len(patch.Drop); n > 0 {
-			w.log.WarnContext(ctx, at+": statements of a collection left out", slog.Int("statements", n))
+			w.log.WarnContext(ctx, "statements of a collection left out", "step", at, "statements", n)
 		}
 		patch.Statements, patch.Added, patch.Drop = []inference.Statement{}, nil, nil
 	}
@@ -1267,18 +1283,18 @@ func (w *Worker) apply(ctx context.Context, batch []store.QueuedNote, scope, rep
 	patch.Added = backedPitfalls(ctx, w.log, at, batch, notes, patch.Added)
 	applied := baseline.ApplyMerge(current.Statements, patch, exists, validFor(scope))
 	if len(applied.Unknown) > 0 {
-		w.log.WarnContext(ctx, at+": unknown ids left out", slog.Any("ids", applied.Unknown))
+		w.log.WarnContext(ctx, "unknown ids left out", "step", at, "ids", applied.Unknown)
 	}
 	next, err := w.store.NextStatementID(ctx, scope, q.ProjectKey, repo)
 	if err != nil {
-		w.log.WarnContext(ctx, at+" statement id read failed, page unchanged", logging.Err(err))
+		w.log.WarnContext(ctx, "statement id read failed, page unchanged", "step", at, logging.Err(err))
 		return storeFailed(scope+" statement id read", err)
 	}
 	// ApplyMerge left out what attach would refuse, so a reason here is a
 	// bug, and costs the fold.
 	statements, leftOut, reason := attach(scope, current.Statements, applied.Statements, batchSources(batch, notes), next, limitsOf(w.limits))
 	if reason != "" {
-		w.log.WarnContext(ctx, fmt.Sprintf("%s: patch refused (%s), page unchanged", at, reason))
+		w.log.WarnContext(ctx, "patch refused, page unchanged", "step", at, "reason", reason)
 		return false, scope + " patch refused: " + reason, nil
 	}
 	leftOut.badEdits = append(applied.BadEdits, leftOut.badEdits...)
@@ -1292,13 +1308,13 @@ func (w *Worker) apply(ctx context.Context, batch []store.QueuedNote, scope, rep
 	// the repository's run writes the summary and the note folds after.
 	chars, emptyReason := check(summary, statements)
 	if emptyReason != "" {
-		w.log.WarnContext(ctx, fmt.Sprintf("%s: patch refused (%s), page unchanged", at, emptyReason))
+		w.log.WarnContext(ctx, "patch refused, page unchanged", "step", at, "reason", emptyReason)
 		return false, scope + " patch refused: " + emptyReason, nil
 	}
 	w.logDropped(ctx, at, current.Statements, applied.Statements)
 	logLeftOut(ctx, w.log, at, leftOut)
 	if current.Summary == summary && sameStatements(current.Statements, statements) {
-		w.log.InfoContext(ctx, at+" description identical, no revision")
+		w.log.InfoContext(ctx, "description identical, no revision", "step", at)
 		return false, "", nil
 	}
 	// The map is the baseline project step's alone: a note's fold carries
@@ -1308,11 +1324,10 @@ func (w *Worker) apply(ctx context.Context, batch []store.QueuedNote, scope, rep
 		Chars: chars, SourcePR: q.PRKey, LLMCallID: callID, Map: current.Map, BatchPRKeys: foldKeys(batch),
 	})
 	if err != nil {
-		w.log.WarnContext(ctx, at+" revision write failed", logging.Err(err))
+		w.log.WarnContext(ctx, "revision write failed", "step", at, logging.Err(err))
 		return storeFailed(scope+" revision write", err)
 	}
-	w.log.InfoContext(ctx, fmt.Sprintf("%s description revision %d (%d statements, %d chars) from %s",
-		at, n, len(statements), chars, strings.Join(foldKeys(batch), ", ")))
+	w.log.InfoContext(ctx, "description written", "step", at, "revision", n, "statements", len(statements), "chars", chars, "notes", len(batch))
 	return true, "", nil
 }
 
@@ -1350,7 +1365,7 @@ func (w *Worker) taughtByBatch(ctx context.Context, at string, notes map[string]
 			}
 		}
 		if why != "" {
-			w.log.WarnContext(ctx, at+": item left out: "+why, slog.String("name", s.Name))
+			w.log.WarnContext(ctx, "item left out", "step", at, "reason", why, "name", s.Name)
 			continue
 		}
 		kept = append(kept, s)
@@ -1379,7 +1394,7 @@ func backedPitfalls(ctx context.Context, log *slog.Logger, at string, batch []st
 			}
 		}
 		if !backed {
-			log.WarnContext(ctx, at+": pitfall without evidence left out", slog.String("name", s.Name))
+			log.WarnContext(ctx, "pitfall without evidence left out", "step", at, "name", s.Name)
 			continue
 		}
 		kept = append(kept, s)
@@ -1434,7 +1449,7 @@ func (w *Worker) logDropped(ctx context.Context, at string, before []store.State
 		}
 	}
 	if len(gone) > 0 {
-		w.log.InfoContext(ctx, at+": statements dropped", slog.Any("ids", gone), slog.Any("taught_by_pull_requests", taught))
+		w.log.InfoContext(ctx, "statements dropped", "step", at, "statements", len(gone), "ids", gone, "taught_by_pull_requests", taught)
 	}
 }
 
@@ -1472,7 +1487,7 @@ func unbackedPitfalls(ctx context.Context, log *slog.Logger, where string, added
 	kept := make([]inference.Statement, 0, len(added))
 	for _, s := range added {
 		if s.Kind == "pitfall" {
-			log.WarnContext(ctx, where+": pitfall without evidence left out", slog.String("name", s.Name))
+			log.WarnContext(ctx, "pitfall without evidence left out", "step", where, "name", s.Name)
 			continue
 		}
 		kept = append(kept, s)
@@ -1510,9 +1525,9 @@ func (w *Worker) asNew(ctx context.Context, where string, current []store.Statem
 		moved = append(moved, e)
 	}
 	if len(twice) > 0 {
-		w.log.InfoContext(ctx, fmt.Sprintf("%s: edit repeating a statement left out: %s", where, strings.Join(twice, ", ")))
+		w.log.InfoContext(ctx, "edit repeating a statement left out", "step", where, "items", strings.Join(twice, ", "))
 	}
-	w.log.InfoContext(ctx, fmt.Sprintf("%s: %s on a page without statements taken as new", where, plural(len(moved), "edit")))
+	w.log.InfoContext(ctx, "edits on a page without statements taken as new", "step", where, "edits", len(moved))
 	return []inference.Statement{}, append(moved, added...)
 }
 
@@ -1755,28 +1770,29 @@ type leftOutParts struct {
 // is taken: a refused one logs its refusal only.
 func logLeftOut(ctx context.Context, log *slog.Logger, at string, s leftOutParts) {
 	if len(s.badEdits) > 0 {
-		log.WarnContext(ctx, fmt.Sprintf("%s: edit left out: %s", at, strings.Join(s.badEdits, ", ")))
+		log.WarnContext(ctx, "edit left out", "step", at, "items", strings.Join(s.badEdits, ", "))
 	}
 	if len(s.badDrops) > 0 {
-		log.WarnContext(ctx, fmt.Sprintf("%s: drop left out: %s", at, strings.Join(s.badDrops, ", ")))
+		log.WarnContext(ctx, "drop left out", "step", at, "items", strings.Join(s.badDrops, ", "))
 	}
 	if len(s.badNew) > 0 {
-		log.WarnContext(ctx, fmt.Sprintf("%s: new statement left out: %s", at, strings.Join(s.badNew, ", ")))
+		log.WarnContext(ctx, "new statement left out", "step", at, "items", strings.Join(s.badNew, ", "))
 	}
 	if len(s.paths) > 0 {
-		log.WarnContext(ctx, fmt.Sprintf("%s: path over %d characters or with whitespace taken off, statement kept: %s", at, pathMaxChars, strings.Join(s.paths, "; ")))
+		log.WarnContext(ctx, "path too long or with whitespace taken off, statement kept", "step", at, "max_chars", pathMaxChars,
+			"items", strings.Join(s.paths, "; "))
 	}
 	if len(s.invalid) > 0 {
-		log.WarnContext(ctx, fmt.Sprintf("%s: diagram breaking a rule left out: %s", at, strings.Join(s.invalid, ", ")))
+		log.WarnContext(ctx, "diagram breaking a rule left out", "step", at, "items", strings.Join(s.invalid, ", "))
 	}
 	if len(s.edges) > 0 {
-		log.InfoContext(ctx, fmt.Sprintf("%s: self or repeated edges taken out: %s", at, strings.Join(s.edges, ", ")))
+		log.InfoContext(ctx, "self or repeated edges taken out", "step", at, "items", strings.Join(s.edges, ", "))
 	}
 	if len(s.stale) > 0 {
-		log.InfoContext(ctx, fmt.Sprintf("%s: stored diagram dropped with a changed name or text: %s", at, strings.Join(s.stale, ", ")))
+		log.InfoContext(ctx, "stored diagram dropped with a changed name or text", "step", at, "items", strings.Join(s.stale, ", "))
 	}
 	if len(s.overCount) > 0 {
-		log.WarnContext(ctx, fmt.Sprintf("%s: diagram over the page's count left out: %s", at, strings.Join(s.overCount, ", ")))
+		log.WarnContext(ctx, "diagram over the page's count left out", "step", at, "items", strings.Join(s.overCount, ", "))
 	}
 }
 
@@ -1953,7 +1969,7 @@ func (w *Worker) batchProblems(ctx context.Context, batch []store.QueuedNote) st
 	history := map[string]store.RepoProblem{}
 	all, err := w.store.RepoProblems(ctx, batch[0].ProjectKey, batch[0].RepoSlug, until.Add(-time.Nanosecond))
 	if err != nil {
-		w.log.WarnContext(ctx, "consolidate: problem areas not read, the notes shown without them", logging.Err(err))
+		w.log.WarnContext(ctx, "problem areas not read, the notes shown without them", logging.Err(err))
 		all = nil
 	}
 	for _, p := range all {

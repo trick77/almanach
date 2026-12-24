@@ -354,8 +354,8 @@ func (d Deps) sourceDetail(ctx context.Context, src store.ProjectSource) (source
 		if rr, ok := runs[rp.Slug]; ok {
 			var err error
 			if body.Baseline, err = baselineOf(rr); err != nil {
-				d.Log.WarnContext(ctx, "source page: run plan does not decode, its skipped parts left out",
-					"repo", rp.Slug, "run_id", rr.Last.ID, logging.Err(err))
+				d.Log.WarnContext(ctx, "source page's run plan does not decode, its skipped parts left out", "repo", rp.Slug, "run_id", rr.Last.ID,
+					logging.Err(err))
 			}
 			b := body.Baseline
 			b.AutoRetry = b.LeftParts && clone.RetriesOnItsOwn(d.Sources.Reconcile, rr.Retried, rr.Documented, rp.HeadCommit)
@@ -796,7 +796,7 @@ func (d Deps) deleteSource(w http.ResponseWriter, r *http.Request) {
 	// rows before they went cloned the folders back, with no row left to
 	// remove them.
 	if err := d.Sources.Git.RemoveProject(src.ProjectID); err != nil {
-		d.Log.WarnContext(ctx, "source_deleted: clones not removed again", "project", src.ProjectKey, "err", err.Error())
+		d.Log.WarnContext(ctx, "clones of a deleted source not removed again", "project", src.ProjectKey, logging.Err(err))
 	}
 	d.Log.InfoContext(ctx, "source_deleted", "project", src.ProjectKey, "user", d.user(r))
 	w.WriteHeader(http.StatusNoContent)
@@ -985,8 +985,8 @@ func (d Deps) deleteRepo(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrDeactivateInstead):
 		// Its first page written while Remove waited for the clone's lock
 		// (a run ending): the clone is gone, the next cycle clones it again.
-		d.Log.WarnContext(ctx, "source_repo_delete_refused_late: its page was written meanwhile, the clone is cloned again",
-			"project", src.ProjectKey, "repo", rp.Slug)
+		d.Log.WarnContext(ctx, "source_repo_delete_refused_late", "project", src.ProjectKey, "repo", rp.Slug,
+			"reason", "its page was written meanwhile, the clone is cloned again")
 		httpx.WriteError(w, http.StatusConflict, store.ErrDeactivateInstead.Error())
 		return
 	case err != nil:
@@ -995,7 +995,7 @@ func (d Deps) deleteRepo(w http.ResponseWriter, r *http.Request) {
 	}
 	// Once more after the row (deleteSource's reason).
 	if err := d.Sources.Git.Remove(rp.ProjectID, rp.RepoID); err != nil {
-		d.Log.WarnContext(ctx, "source_repo_deleted: clone not removed again", "project", src.ProjectKey, "repo", rp.Slug, "err", err.Error())
+		d.Log.WarnContext(ctx, "clone of a deleted repository not removed again", "project", src.ProjectKey, "repo", rp.Slug, logging.Err(err))
 	}
 	d.Log.InfoContext(ctx, "source_repo_deleted", "project", src.ProjectKey, "repo", rp.Slug, "user", d.user(r))
 	w.WriteHeader(http.StatusNoContent)
@@ -1055,7 +1055,7 @@ func (d Deps) deactivateRepo(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := d.Sources.Git.Remove(rp.ProjectID, rp.RepoID); err != nil {
-		d.Log.WarnContext(ctx, "source_repo_deactivated: clone not removed again", "project", src.ProjectKey, "repo", rp.Slug, "err", err.Error())
+		d.Log.WarnContext(ctx, "clone of a deactivated repository not removed again", "project", src.ProjectKey, "repo", rp.Slug, logging.Err(err))
 	}
 	d.Log.InfoContext(ctx, "source_repo_deactivated", "project", src.ProjectKey, "repo", rp.Slug, "departure_queued", queued, "user", d.user(r))
 	if queued && d.Worker != nil {

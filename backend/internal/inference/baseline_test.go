@@ -105,7 +105,7 @@ func TestParseFallbackAndWhy(t *testing.T) {
 	c := &Client{model: "m", log: slog.New(slog.NewTextHandler(&logs, nil))}
 	var call Call
 	c.unparseable(&call, long, &answer{})
-	if !strings.Contains(call.Err.Error(), "cannot unmarshal string") || !strings.Contains(logs.String(), "tail=") ||
+	if !strings.Contains(call.Err.Error(), "cannot unmarshal string") || !strings.Contains(logs.String(), "answer_tail=") ||
 		strings.Contains(logs.String(), "�") {
 		t.Errorf("err %v, log %s", call.Err, logs.String())
 	}

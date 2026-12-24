@@ -103,7 +103,7 @@ func (w *Worker) nextBrief(ctx context.Context) (store.BriefJob, bool, error) {
 
 // brief writes or pushes one brief.
 func (w *Worker) brief(ctx context.Context, j store.BriefJob) briefStep {
-	ctx = logging.With(ctx, "project", j.ProjectKey, "repo", j.Slug)
+	ctx = logging.With(ctx, "area", areaBrief, "project", j.ProjectKey, "repo", j.Slug)
 	w.setBusy(Busy{Kind: KindBrief, ProjectKey: j.ProjectKey, RepoSlug: j.Slug})
 	defer w.clearBusy()
 	if j.Write {
@@ -126,7 +126,7 @@ func (w *Worker) writeBrief(ctx context.Context, j store.BriefJob) briefStep {
 	attempts, err := bs.Store.DeferBrief(ctx, j.RepoID)
 	if errors.Is(err, store.ErrNoRepo) {
 		// Its repository removed since NextBrief: the job went with it.
-		w.log.InfoContext(ctx, "brief: the repository is gone, request dropped")
+		w.log.InfoContext(ctx, "the brief's repository is gone, request dropped")
 		return briefNext
 	}
 	if err != nil {
@@ -139,7 +139,7 @@ func (w *Worker) writeBrief(ctx context.Context, j store.BriefJob) briefStep {
 	}
 	page, ok, err := w.store.CurrentPage(ctx, store.ScopeRepository, j.ProjectKey, j.Slug)
 	if err != nil {
-		w.log.WarnContext(ctx, "brief: repository page read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "repository page read failed, drain paused", logging.Err(err))
 		return briefStop
 	}
 	if !ok || page.RevisionID == 0 {
@@ -147,12 +147,12 @@ func (w *Worker) writeBrief(ctx context.Context, j store.BriefJob) briefStep {
 	}
 	project, err := w.briefProject(ctx, j.ProjectKey)
 	if err != nil {
-		w.log.WarnContext(ctx, "brief: project page read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "project page read failed, drain paused", logging.Err(err))
 		return briefStop
 	}
 	deps, err := w.briefDependencies(ctx, store.RepoRef{ProjectKey: j.ProjectKey, Slug: j.Slug})
 	if err != nil {
-		w.log.WarnContext(ctx, "brief: dependencies read failed, drain paused", logging.Err(err))
+		w.log.WarnContext(ctx, "dependencies read failed, drain paused", logging.Err(err))
 		return briefStop
 	}
 	prompt := strings.NewReplacer(
@@ -166,7 +166,7 @@ func (w *Worker) writeBrief(ctx context.Context, j store.BriefJob) briefStep {
 		OutputTokens: res.Cost.OutputTokens, ReasoningTokens: res.Cost.ReasoningTokens, CostNanoUSD: res.Cost.NanoUSD, CallID: res.Cost.CallID,
 		Streamed: res.Cost.Streamed,
 	})
-	w.log.InfoContext(ctx, fmt.Sprintf("brief: call %s (%s)", res.Outcome, res.Cost.LogLine()))
+	w.log.InfoContext(ctx, "model call done", callAttrs(store.PurposeBrief, res.Call)...)
 	if gateway, retryAfter := gatewayClass(res.Call); gateway {
 		w.hold(ctx, gatewayCause(res.Call), retryAfter)
 		if attempts >= maxFoldAttempts {
@@ -180,14 +180,14 @@ func (w *Worker) writeBrief(ctx context.Context, j store.BriefJob) briefStep {
 	}
 	md := briefMarkdown(j.ProjectKey, j.Slug, res.Text)
 	if len(md) > briefWarnBytes {
-		w.log.WarnContext(ctx, fmt.Sprintf("brief: %d bytes, past the %d a brief should stay under; kept whole", len(md), briefWarnBytes))
+		w.log.WarnContext(ctx, "brief larger than it should be, kept whole", "size_bytes", len(md), "limit_bytes", briefWarnBytes)
 	}
 	if err := bs.Store.WriteBrief(ctx, j.RepoID, j.RequestSeq, md, page.Revision); err != nil {
 		w.holdStore(ctx, err)
 		return briefStop
 	}
 	w.writeOK()
-	w.log.InfoContext(ctx, fmt.Sprintf("brief: written from revision %d, %d bytes, push due", page.Revision, len(md)))
+	w.log.InfoContext(ctx, "brief written, push due", "revision", page.Revision, "size_bytes", len(md))
 	return briefNext
 }
 
@@ -198,7 +198,7 @@ func (w *Worker) pushBrief(ctx context.Context, j store.BriefJob) briefStep {
 	bs := w.base.Briefs
 	commit, changed, err := bs.Push.PushFile(ctx, j.ProjectKey, j.Slug, BriefBranch, j.PushedCommit, BriefPath, []byte(j.Markdown), BriefMessage)
 	if errors.Is(err, ErrCloneBusy) {
-		w.log.DebugContext(ctx, "brief: clone busy, push deferred")
+		w.log.DebugContext(ctx, "clone busy, brief push deferred")
 		return briefSkip
 	}
 	if ctx.Err() != nil {
@@ -209,14 +209,14 @@ func (w *Worker) pushBrief(ctx context.Context, j store.BriefJob) briefStep {
 	case err != nil:
 		// Redacted before the cut: a credential cut short no longer has its shape.
 		state, reason = store.PushFailed, truncate(redact.Text(err.Error()), reasonMaxRunes)
-		w.log.WarnContext(ctx, "brief: push refused, the text stays to copy", logging.Err(err))
+		w.log.WarnContext(ctx, "brief push refused, the text stays to copy", logging.Err(err))
 	case !changed:
 		// commit is the default branch when a branch of its own was reset
 		// to it, "" when nothing was pushed.
 		state = store.PushUnchanged
-		w.log.InfoContext(ctx, "brief: the default branch already holds it", "branch_reset", commit != "")
+		w.log.InfoContext(ctx, "the default branch already holds the brief", "branch_reset", commit != "")
 	default:
-		w.log.InfoContext(ctx, "brief: pushed to "+BriefBranch, "commit", commit)
+		w.log.InfoContext(ctx, "brief pushed", "branch", BriefBranch, "commit", commit)
 	}
 	if err := bs.Store.PushedBrief(ctx, j.RepoID, state, commit, reason); err != nil {
 		w.holdStore(ctx, err)
@@ -231,7 +231,7 @@ func (w *Worker) pushBrief(ctx context.Context, j store.BriefJob) briefStep {
 func (w *Worker) failBrief(ctx context.Context, j store.BriefJob, reason string) briefStep {
 	// Redacted before the cut: a credential cut short no longer has its shape.
 	reason = truncate(redact.Text(reason), reasonMaxRunes)
-	w.log.WarnContext(ctx, "brief: request failed: "+reason)
+	w.log.WarnContext(ctx, "brief request failed", "reason", reason)
 	if err := w.base.Briefs.Store.FailBrief(ctx, j.RepoID, j.RequestSeq, reason); err != nil {
 		w.holdStore(ctx, err)
 		return briefStop
