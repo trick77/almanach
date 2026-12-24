@@ -5,6 +5,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/trick77/ship/kit/logging"
 )
 
 func lookup(m map[string]string) func(string) string {
@@ -188,6 +190,8 @@ func TestMetricsToken(t *testing.T) {
 	env["BACKEND_METRICS_TOKEN"] = "a passphrase with spaces in it, long enough"
 	if _, err := Load(lookup(env)); err == nil || !strings.Contains(err.Error(), "BACKEND_METRICS_TOKEN: want no space or tab") {
 		t.Errorf("token with spaces: err = %v", err)
+	} else if got := logging.Redact(err.Error()); got != err.Error() {
+		t.Errorf("the log masks part of the fault: %s", got)
 	}
 	const token = "metrics-token-metrics-token-metrics-token"
 	env["BACKEND_METRICS_TOKEN"] = token

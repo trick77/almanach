@@ -3,6 +3,7 @@ package api
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"log/slog"
@@ -17,6 +18,7 @@ import (
 	"github.com/trick77/almanach/internal/consolidate"
 	"github.com/trick77/almanach/internal/httpapi"
 	"github.com/trick77/almanach/internal/store"
+	"github.com/trick77/ship/kit/logging"
 )
 
 // fakeMetricsStore serves ledger rows by id: Ledger returns those past
@@ -94,7 +96,8 @@ func getMetrics(h http.Handler, remote string, header http.Header) *httptest.Res
 // anywhere, a wrong one is a 404 with a Warn line.
 func TestMetricsAccess(t *testing.T) {
 	var buf bytes.Buffer
-	log := slog.New(slog.NewTextHandler(&buf, nil))
+	// As the service writes it: its redaction masks the word after "bearer".
+	log := slog.New(logging.NewECSHandler(&buf, slog.LevelInfo, "almanach", "test", nil))
 	m := &MetricsDeps{Store: &fakeMetricsStore{}, Worker: fakeMetricsWorker{}, Token: metricsToken}
 	h := metricsHandler(t, m, log)
 	bearer := func(tok string) http.Header { return http.Header{"Authorization": {"Bearer " + tok}} }
@@ -117,8 +120,19 @@ func TestMetricsAccess(t *testing.T) {
 		}
 	}
 	// Two refusals within a minute: one Warn.
-	if got := strings.Count(buf.String(), `msg="a bearer was refused" area=metrics ip=10.0.0.9`); got != 1 {
-		t.Errorf("refusal Warns = %d, want 1: %s", got, buf.String())
+	var refusals []map[string]any
+	for line := range strings.Lines(buf.String()) {
+		var rec map[string]any
+		if err := json.Unmarshal([]byte(line), &rec); err != nil {
+			t.Fatalf("log line %q: %v", line, err)
+		}
+		if rec["log.logger"] == "metrics" {
+			refusals = append(refusals, rec)
+		}
+	}
+	if len(refusals) != 1 || refusals[0]["message"] != "metrics token refused" || refusals[0]["log.level"] != "warn" ||
+		refusals[0]["client.ip"] != "10.0.0.9" {
+		t.Errorf("refusals = %v, want one Warn naming 10.0.0.9: %s", refusals, buf.String())
 	}
 	if m.logRefusal(time.Now()) || !m.logRefusal(time.Now().Add(refusedEvery)) {
 		t.Error("refusals not logged once per refusedEvery")
