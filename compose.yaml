@@ -67,7 +67,7 @@ x-almanach: &almanach
   user: "65532:65532"
   cap_drop: [ALL]
   security_opt:
-    - no-new-privileges:true
+    - no-new-privileges=true
   read_only: true
   # git and SQLite want a writable temp dir; the root filesystem is not.
   tmpfs:
